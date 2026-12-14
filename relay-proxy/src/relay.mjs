@@ -8,6 +8,7 @@ const ALLOWED_EXACT = new Set([
   "/v1/badges/prefix",
   "/v1/ads/segments",
   "/v1/ads/report",
+  "/v1/ads/auto-analyze",
   "/v1/admin/badges/user",
   "/v1/admin/badges/owners",
   "/v1/admin/badges/grant",

@@ -4,11 +4,20 @@ export interface QueryResult<T = Record<string, unknown>> {
   rows: T[];
 }
 
+export interface GeminiExtraPart {
+  text?: string;
+  inlineData?: {
+    mimeType: string;
+    data: string;
+  };
+}
+
 export interface GeminiCallInput {
   apiKey: string;
   prompt: string;
   mimeType: string;
   base64: string;
+  extraParts?: GeminiExtraPart[];
   preferredModel?: string;
 }
 
@@ -104,14 +113,17 @@ function groupOwnersBySha256(rows: Record<string, unknown>[]): Record<string, st
 
 function authorizeAdmin(request: Request, deps: HandlerDeps): Response | null {
   const expected = typeof deps.env?.ADMIN_SECRET === "string" ? deps.env.ADMIN_SECRET.trim() : "";
-  if (expected.length < 16) {
-    return jsonResponse({ error: "ADMIN_SECRET не настроен на сервере." }, 503);
+  if (expected.length < 6) {
+    return jsonResponse(
+      { error: "Пароль администратора не задан в облаке Neon (переменная ADMIN_SECRET)." },
+      503,
+    );
   }
   const header = request.headers.get("Authorization") || "";
   const match = header.match(/^Bearer\s+(.+)$/i);
   const presented = match ? match[1].trim() : "";
   if (!presented || !constantTimeEqual(presented, expected)) {
-    return jsonResponse({ error: "Требуется корректный Bearer ADMIN_SECRET." }, 401);
+    return jsonResponse({ error: "Неверный пароль администратора." }, 401);
   }
   return null;
 }
@@ -332,7 +344,13 @@ export async function defaultCallGemini(
     : [(m: string) => `https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`];
 
   const parts: Record<string, unknown>[] = [{ text: input.prompt }];
-  if (input.base64 && input.base64.length > 0) {
+  if (Array.isArray(input.extraParts) && input.extraParts.length > 0) {
+    for (const part of input.extraParts) {
+      if (part && (part.text || part.inlineData)) {
+        parts.push(part as Record<string, unknown>);
+      }
+    }
+  } else if (input.base64 && input.base64.length > 0) {
     parts.push({
       inlineData: {
         mimeType: input.mimeType || "video/mp4",
@@ -577,6 +595,183 @@ async function handleGetAdSegments(url: URL, deps: HandlerDeps): Promise<Respons
   return jsonResponse({ aweme_id: awemeId, segments: res.rows });
 }
 
+interface NormalizedAutoSegment {
+  start_ms: number;
+  end_ms: number;
+  ad_type: string;
+  brand: string;
+  confidence: number;
+  summary: string;
+}
+
+async function handleAutoAnalyzeAd(request: Request, deps: HandlerDeps): Promise<Response> {
+  let body: Record<string, unknown>;
+  try {
+    body = (await request.json()) as Record<string, unknown>;
+  } catch {
+    return jsonResponse({ error: "Ожидался корректный JSON для автоанализа." }, 400);
+  }
+
+  const awemeId = typeof body.aweme_id === "string" ? body.aweme_id.trim() : "";
+  if (!VALID_AWEME_ID_RE.test(awemeId)) {
+    return jsonResponse({ error: "Некорректный aweme_id." }, 400);
+  }
+  const authorUid = typeof body.author_uid === "string" ? body.author_uid.trim().slice(0, 40) : "";
+  const durationMs = Math.max(1000, Math.min(900_000, Math.round(Number(body.duration_ms ?? 0))));
+  const caption = typeof body.caption === "string" ? body.caption.trim().slice(0, 400) : "";
+  const rawFrames = Array.isArray(body.frames) ? body.frames : [];
+
+  // Проверяем кэш базы Neon до обращения к ИИ
+  const cachedRes = await deps.query<{
+    start_ms: number;
+    end_ms: number;
+    ad_type: string;
+    brand: string;
+    confidence: number;
+    summary: string;
+    is_ad: boolean;
+  }>(
+    `SELECT start_ms, end_ms, ad_type, brand, confidence, summary, is_ad
+     FROM ad_samples
+     WHERE aweme_id = $1 AND (is_ad = TRUE OR ad_type = 'auto_clean')
+     ORDER BY created_at DESC
+     LIMIT 20`,
+    [awemeId],
+  );
+  if (cachedRes.rows.length > 0) {
+    const segs = cachedRes.rows
+      .filter((r) => r.is_ad === true)
+      .map((r) => ({
+        start_ms: Number(r.start_ms ?? 0),
+        end_ms: Number(r.end_ms ?? 0),
+        ad_type: String(r.ad_type ?? "sponsor"),
+        brand: String(r.brand ?? ""),
+        confidence: Number(r.confidence ?? 0.9),
+        summary: String(r.summary ?? ""),
+      }));
+    return jsonResponse({ ok: true, cached: true, aweme_id: awemeId, segments: segs });
+  }
+
+  const aiKey = typeof deps.env?.AI_API_KEY === "string" ? deps.env.AI_API_KEY.trim() : "";
+  if (!aiKey || rawFrames.length === 0) {
+    return jsonResponse({ ok: true, cached: false, aweme_id: awemeId, segments: [] });
+  }
+
+  const extraParts: GeminiExtraPart[] = [];
+  let frameBytesTotal = 0;
+  let validFrames = 0;
+  for (const item of rawFrames.slice(0, 10)) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    const tsMs = Math.max(0, Math.min(durationMs, Math.round(Number(obj.ts_ms ?? 0))));
+    const imgB64 = typeof obj.image_base64 === "string" ? obj.image_base64.trim() : "";
+    if (!imgB64 || imgB64.length > 260_000) continue;
+    frameBytesTotal += Math.floor((imgB64.length * 3) / 4);
+    validFrames++;
+    extraParts.push({ text: `Кадр @${(tsMs / 1000).toFixed(1)}s (${tsMs}ms):` });
+    extraParts.push({ inlineData: { mimeType: "image/jpeg", data: imgB64 } });
+  }
+  if (validFrames === 0) {
+    return jsonResponse({ ok: true, cached: false, aweme_id: awemeId, segments: [] });
+  }
+
+  const prompt = [
+    "Ты определяешь встроенную рекламу, спонсорские вставки, баннеры, промокоды, интеграции товаров или полностью рекламный ролик TikTok по набору кадров с точными таймкодами.",
+    `Длительность ролика: ${durationMs} ms.`,
+    caption ? `Описание ролика: ${caption}` : "",
+    "Верни строго JSON без markdown:",
+    '{"has_ad": boolean, "full_video_ad": boolean, "segments": [{"start_ms": int, "end_ms": int, "ad_type": "banner"|"sponsor"|"promo"|"shop"|"full", "brand": string, "confidence": 0.0..1.0, "summary": "кратко 1 фраза"}]}',
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  let segments: NormalizedAutoSegment[] = [];
+  let aiModel = "";
+  try {
+    const caller = deps.analyzeWithAi || defaultCallGemini;
+    const aiOut = await caller({
+      apiKey: aiKey,
+      prompt,
+      mimeType: "image/jpeg",
+      base64: "",
+      extraParts,
+      preferredModel: deps.env?.AI_MODEL,
+    });
+    aiModel = aiOut.model || "";
+    const rawObj = aiOut.raw || {};
+    const rawSegs = Array.isArray(rawObj.segments) ? rawObj.segments : [];
+    for (const s of rawSegs) {
+      if (!s || typeof s !== "object") continue;
+      const seg = s as Record<string, unknown>;
+      const startMs = Math.max(0, Math.min(durationMs - 500, Math.round(Number(seg.start_ms ?? 0))));
+      const endMs = Math.max(startMs + 800, Math.min(durationMs, Math.round(Number(seg.end_ms ?? durationMs))));
+      const conf = Number(seg.confidence ?? aiOut.confidence ?? 0.75);
+      if (!Number.isFinite(conf) || conf < 0.55 || endMs - startMs < 900) continue;
+      segments.push({
+        start_ms: startMs,
+        end_ms: endMs,
+        ad_type: typeof seg.ad_type === "string" && seg.ad_type ? seg.ad_type.slice(0, 32) : "sponsor",
+        brand: typeof seg.brand === "string" ? seg.brand.slice(0, 80) : "",
+        confidence: Math.min(1, Math.max(0, conf)),
+        summary: typeof seg.summary === "string" ? seg.summary.slice(0, 220) : "Рекламная вставка",
+      });
+    }
+    if (segments.length === 0 && rawObj.full_video_ad === true && aiOut.is_ad !== false) {
+      segments.push({
+        start_ms: 0,
+        end_ms: durationMs,
+        ad_type: "full",
+        brand: aiOut.brand || "",
+        confidence: Math.min(1, Math.max(0.65, Number(aiOut.confidence ?? 0.8))),
+        summary: aiOut.summary || "Полностью рекламный ролик",
+      });
+    }
+  } catch (err) {
+    return jsonResponse({
+      ok: true,
+      cached: false,
+      aweme_id: awemeId,
+      segments: [],
+      ai_error: err instanceof Error ? err.message : String(err),
+    });
+  }
+
+  if (segments.length > 0) {
+    for (const seg of segments.slice(0, 4)) {
+      await deps.query(
+        `INSERT INTO ad_samples
+          (aweme_id, author_uid, start_ms, end_ms, duration_ms, clip_key, clip_bytes,
+           ai_provider, ai_model, is_ad, ad_type, brand, summary, confidence, ai_raw)
+         VALUES ($1, $2, $3, $4, $5, 'auto_frames', $6, 'gemini', $7, TRUE, $8, $9, $10, $11, $12::jsonb)`,
+        [
+          awemeId,
+          authorUid,
+          seg.start_ms,
+          seg.end_ms,
+          durationMs,
+          frameBytesTotal,
+          aiModel,
+          seg.ad_type,
+          seg.brand,
+          seg.summary,
+          seg.confidence,
+          JSON.stringify(seg),
+        ],
+      );
+    }
+  } else {
+    await deps.query(
+      `INSERT INTO ad_samples
+        (aweme_id, author_uid, start_ms, end_ms, duration_ms, clip_key, clip_bytes,
+         ai_provider, ai_model, is_ad, ad_type, brand, summary, confidence, ai_raw)
+       VALUES ($1, $2, 0, $3, $4, 'auto_frames', $5, 'gemini', $6, FALSE, 'auto_clean', '', 'Реклама не найдена', 0.9, '{}'::jsonb)`,
+      [awemeId, authorUid, Math.min(1000, durationMs), durationMs, frameBytesTotal, aiModel],
+    );
+  }
+
+  return jsonResponse({ ok: true, cached: false, aweme_id: awemeId, model: aiModel, segments });
+}
+
 export async function handleRequest(request: Request, deps: HandlerDeps): Promise<Response> {
   const url = new URL(request.url);
   const path = url.pathname.replace(/\/+$/, "") || "/";
@@ -604,6 +799,9 @@ export async function handleRequest(request: Request, deps: HandlerDeps): Promis
   }
   if (request.method === "POST" && path === "/v1/ads/report") {
     return handleReportAd(request, deps);
+  }
+  if (request.method === "POST" && path === "/v1/ads/auto-analyze") {
+    return handleAutoAnalyzeAd(request, deps);
   }
   if (request.method === "GET" && path === "/v1/ads/segments") {
     return handleGetAdSegments(url, deps);

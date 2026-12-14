@@ -949,7 +949,6 @@ public final class BadgeHook {
     }
 
     static int defaultColorForIcon(String icon) {
-        if ("admin".equals(icon)) return 0xFFD97706;
         if ("tester".equals(icon)) return 0xFF6750A4;
         if ("developer".equals(icon)) return 0xFF0B57D0;
         if ("supporter".equals(icon)) return 0xFFB3261E;

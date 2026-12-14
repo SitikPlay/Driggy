@@ -84,6 +84,7 @@ public final class DriggyConfig {
     public static final String KEY_COPY_COMMENTS = "copy_comments";
     public static final String KEY_COMMENT_REPOST = "comment_repost";
     public static final String KEY_REPORT_AD_SHARE = "report_ad_share";
+    public static final String KEY_AI_AUTO_AD_SKIP = "ai_auto_ad_skip";
     public static final String KEY_FOCUS_LIMIT_MIN = "focus_limit_min";
 
     private static final String KEY_SKIN_PAGE = "skin_page";
@@ -132,6 +133,7 @@ public final class DriggyConfig {
     private static volatile Boolean cachedCopyComments;
     private static volatile Boolean cachedCommentRepost;
     private static volatile Boolean cachedReportAdShare;
+    private static volatile Boolean cachedAiAutoAdSkip;
     private static volatile Integer cachedFocusLimitMin;
     private static volatile Boolean cachedBadgesEnabled;
     private static volatile String cachedPrimaryBadgeId;
@@ -199,6 +201,7 @@ public final class DriggyConfig {
             ed.putBoolean(KEY_COPY_COMMENTS, true);
             ed.putBoolean(KEY_COMMENT_REPOST, true);
             ed.putBoolean(KEY_REPORT_AD_SHARE, true);
+            ed.putBoolean(KEY_AI_AUTO_AD_SKIP, true);
             ed.putInt(KEY_FOCUS_LIMIT_MIN, 0);
             ed.putBoolean(KEY_INITIALIZED, true);
             ed.apply();
@@ -405,6 +408,10 @@ public final class DriggyConfig {
 
     public static boolean reportAdShare() {
         return readCachedBool(cachedReportAdShare, KEY_REPORT_AD_SHARE, true, v -> cachedReportAdShare = v);
+    }
+
+    public static boolean aiAutoAdSkip() {
+        return readCachedBool(cachedAiAutoAdSkip, KEY_AI_AUTO_AD_SKIP, true, v -> cachedAiAutoAdSkip = v);
     }
 
     public static boolean googleAuthFallback() {
@@ -631,6 +638,7 @@ public final class DriggyConfig {
         cachedCopyComments = null;
         cachedCommentRepost = null;
         cachedReportAdShare = null;
+        cachedAiAutoAdSkip = null;
         cachedFocusLimitMin = null;
         cachedBadgesEnabled = null;
         cachedPrimaryBadgeId = null;

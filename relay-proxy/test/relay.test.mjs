@@ -137,3 +137,24 @@ test("relay forwards authenticated admin badge user and owners routes", async ()
   assert.equal(seenAuth, "Bearer test-admin-secret");
   assert.equal(res.statusCode, 200);
 });
+
+test("relay forwards POST /v1/ads/auto-analyze route to upstream", async () => {
+  let seenUrl = "";
+  const body = JSON.stringify({ aweme_id: "123", frames: [] });
+  const req = Readable.from([Buffer.from(body)]);
+  req.url = "/v1/ads/auto-analyze";
+  req.method = "POST";
+  req.headers = { "content-type": "application/json" };
+  const res = makeMockRes();
+
+  await forwardNodeHttp(req, res, {
+    upstreamUrl: "https://example.invalid",
+    fetchImpl: async (url) => {
+      seenUrl = url;
+      return new Response(JSON.stringify({ ok: true, segments: [] }), { status: 200 });
+    },
+  });
+
+  assert.equal(seenUrl, "https://example.invalid/v1/ads/auto-analyze");
+  assert.equal(res.statusCode, 200);
+});

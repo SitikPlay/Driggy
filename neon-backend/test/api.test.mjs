@@ -216,3 +216,83 @@ test("admin user badges and owners endpoints require Bearer ADMIN_SECRET and ret
   assert.equal(ownersJson.owners.length, 1);
   assert.equal(ownersJson.owners[0].uid, "7703223534797898774");
 });
+
+test("ads auto-analyze calls AI once on timestamped frames and caches negative/positive results in DB", async () => {
+  let aiCalls = 0;
+  const rows = [];
+  const deps = {
+    env: { AI_API_KEY: "test-key", ADMIN_SECRET: "short6" },
+    analyzeWithAi: async (input) => {
+      aiCalls++;
+      assert.ok(Array.isArray(input.extraParts) && input.extraParts.length >= 2);
+      return {
+        model: "gemini-flash-lite-latest",
+        is_ad: true,
+        ad_type: "sponsor",
+        brand: "BrandX",
+        summary: "Спонсорский блок",
+        confidence: 0.92,
+        raw: {
+          has_ad: true,
+          segments: [
+            { start_ms: 4000, end_ms: 9500, ad_type: "sponsor", brand: "BrandX", confidence: 0.92, summary: "Спонсорский блок" },
+          ],
+        },
+      };
+    },
+    query: async (sql, params) => {
+      if (sql.includes("FROM ad_samples")) {
+        const matched = rows.filter((r) => r.aweme_id === params[0]);
+        return { rows: matched };
+      }
+      if (sql.includes("INSERT INTO ad_samples")) {
+        rows.push({
+          aweme_id: params[0],
+          start_ms: params[2],
+          end_ms: params[3],
+          ad_type: params[7],
+          brand: params[8],
+          summary: params[9],
+          confidence: params[10],
+          is_ad: true,
+        });
+        return { rows: [] };
+      }
+      return { rows: [] };
+    },
+  };
+
+  const payload = JSON.stringify({
+    aweme_id: "744000999888777",
+    duration_ms: 20000,
+    caption: "Обзор",
+    frames: [{ ts_ms: 5000, image_base64: "/9j/4AAQSkZJRg==" }],
+  });
+  const first = await handleRequest(
+    new Request("https://fn.example/v1/ads/auto-analyze", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: payload,
+    }),
+    deps,
+  );
+  assert.equal(first.status, 200);
+  const firstJson = await first.json();
+  assert.equal(firstJson.cached, false);
+  assert.equal(firstJson.segments.length, 1);
+  assert.equal(firstJson.segments[0].brand, "BrandX");
+  assert.equal(aiCalls, 1);
+
+  const second = await handleRequest(
+    new Request("https://fn.example/v1/ads/auto-analyze", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: payload,
+    }),
+    deps,
+  );
+  const secondJson = await second.json();
+  assert.equal(secondJson.cached, true);
+  assert.equal(secondJson.segments.length, 1);
+  assert.equal(aiCalls, 1);
+});

@@ -448,7 +448,7 @@ public final class ShareHook {
         return "";
     }
 
-    private static long resolveDurationMs(Aweme aweme) {
+    static long resolveDurationMs(Aweme aweme) {
         try {
             Video video = aweme.getVideo();
             if (video != null) {
@@ -478,7 +478,7 @@ public final class ShareHook {
         return 15_000L;
     }
 
-    private static List<String> collectVideoUrls(Aweme aweme) {
+    static List<String> collectVideoUrls(Aweme aweme) {
         Set<String> urls = new LinkedHashSet<String>();
         try {
             Video video = aweme.getVideo();

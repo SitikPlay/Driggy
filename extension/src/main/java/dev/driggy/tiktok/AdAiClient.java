@@ -35,6 +35,16 @@ final class AdAiClient {
     private static final String TAG = "DriggyAdAI";
     private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
 
+    static final class FrameSample {
+        final long tsMs;
+        final String jpegBase64;
+
+        FrameSample(long tsMs, String jpegBase64) {
+            this.tsMs = tsMs;
+            this.jpegBase64 = jpegBase64;
+        }
+    }
+
     static final class AdSegment {
         final long startMs;
         final long endMs;
@@ -100,51 +110,124 @@ final class AdAiClient {
             callback.onLoaded(Collections.<AdSegment>emptyList());
             return;
         }
-        final String baseUrl = DriggyConfig.backendBaseUrl();
-        if (baseUrl.isEmpty() || !baseUrl.startsWith("https://")) {
-            callback.onLoaded(Collections.<AdSegment>emptyList());
-            return;
-        }
         EXECUTOR.execute(new Runnable() {
             @Override
             public void run() {
-                List<AdSegment> out = new ArrayList<AdSegment>();
-                HttpURLConnection conn = null;
-                try {
-                    String q = URLEncoder.encode(awemeId.trim(), "UTF-8");
-                    conn = BadgeSyncClient.openDirectConnection(
-                            AppContext.get(),
-                            baseUrl + "/v1/ads/segments?aweme_id=" + q
-                    );
-                    conn.setRequestMethod("GET");
-                    conn.setConnectTimeout(6000);
-                    conn.setReadTimeout(8000);
-                    conn.setRequestProperty("Accept", "application/json");
-                    if (conn.getResponseCode() >= 200 && conn.getResponseCode() < 300) {
-                        JSONObject json = new JSONObject(readUtf8(conn.getInputStream()));
-                        JSONArray arr = json.optJSONArray("segments");
-                        if (arr != null) {
-                            for (int i = 0; i < arr.length(); i++) {
-                                JSONObject item = arr.optJSONObject(i);
-                                if (item == null) continue;
-                                out.add(new AdSegment(
-                                        item.optLong("start_ms", 0L),
-                                        item.optLong("end_ms", 0L),
-                                        item.optString("ad_type", ""),
-                                        item.optString("brand", ""),
-                                        item.optString("summary", "")
-                                ));
-                            }
-                        }
-                    }
-                } catch (Throwable t) {
-                    Log.w(TAG, "Не удалось получить сегменты рекламы", t);
-                } finally {
-                    if (conn != null) conn.disconnect();
-                }
-                callback.onLoaded(out);
+                callback.onLoaded(fetchSegmentsSync(awemeId));
             }
         });
+    }
+
+    static List<AdSegment> fetchSegmentsSync(String awemeId) {
+        if (awemeId == null || awemeId.trim().isEmpty()) {
+            return Collections.emptyList();
+        }
+        String baseUrl = DriggyConfig.backendBaseUrl();
+        if (baseUrl.isEmpty() || !baseUrl.startsWith("https://")) {
+            return Collections.emptyList();
+        }
+        List<AdSegment> out = new ArrayList<AdSegment>();
+        HttpURLConnection conn = null;
+        try {
+            String q = URLEncoder.encode(awemeId.trim(), "UTF-8");
+            conn = BadgeSyncClient.openDirectConnection(
+                    AppContext.get(),
+                    baseUrl + "/v1/ads/segments?aweme_id=" + q
+            );
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(7000);
+            conn.setRequestProperty("Accept", "application/json");
+            if (conn.getResponseCode() >= 200 && conn.getResponseCode() < 300) {
+                JSONObject json = new JSONObject(readUtf8(conn.getInputStream()));
+                parseSegmentsInto(json.optJSONArray("segments"), out);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Не удалось получить сегменты рекламы", t);
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+        return out;
+    }
+
+    static List<AdSegment> autoAnalyzeFramesSync(
+            String awemeId,
+            String authorUid,
+            long durationMs,
+            String caption,
+            List<FrameSample> frames
+    ) {
+        if (awemeId == null || awemeId.trim().isEmpty() || frames == null || frames.isEmpty()) {
+            return Collections.emptyList();
+        }
+        String baseUrl = DriggyConfig.backendBaseUrl();
+        if (baseUrl.isEmpty() || !baseUrl.startsWith("https://")) {
+            return Collections.emptyList();
+        }
+        List<AdSegment> out = new ArrayList<AdSegment>();
+        HttpURLConnection conn = null;
+        try {
+            JSONObject body = new JSONObject();
+            body.put("aweme_id", awemeId.trim());
+            body.put("author_uid", authorUid != null ? authorUid.trim() : "");
+            body.put("duration_ms", Math.max(1000L, durationMs));
+            body.put("caption", caption != null ? caption.trim() : "");
+            JSONArray frameArr = new JSONArray();
+            for (FrameSample fs : frames) {
+                if (fs == null || fs.jpegBase64 == null || fs.jpegBase64.isEmpty()) continue;
+                JSONObject fObj = new JSONObject();
+                fObj.put("ts_ms", Math.max(0L, fs.tsMs));
+                fObj.put("image_base64", fs.jpegBase64);
+                frameArr.put(fObj);
+            }
+            if (frameArr.length() == 0) return Collections.emptyList();
+            body.put("frames", frameArr);
+
+            byte[] payloadBytes = body.toString().getBytes(StandardCharsets.UTF_8);
+            conn = BadgeSyncClient.openDirectConnection(
+                    AppContext.get(),
+                    baseUrl + "/v1/ads/auto-analyze"
+            );
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setConnectTimeout(6000);
+            conn.setReadTimeout(20000);
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            conn.setRequestProperty("Accept", "application/json");
+            conn.setFixedLengthStreamingMode(payloadBytes.length);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(payloadBytes);
+                os.flush();
+            }
+
+            if (conn.getResponseCode() >= 200 && conn.getResponseCode() < 300) {
+                JSONObject json = new JSONObject(readUtf8(conn.getInputStream()));
+                parseSegmentsInto(json.optJSONArray("segments"), out);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Не удалось выполнить авто-ИИ анализ рекламы", t);
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+        return out;
+    }
+
+    private static void parseSegmentsInto(JSONArray arr, List<AdSegment> out) {
+        if (arr == null) return;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject item = arr.optJSONObject(i);
+            if (item == null) continue;
+            long start = item.optLong("start_ms", 0L);
+            long end = item.optLong("end_ms", 0L);
+            if (end <= start) continue;
+            out.add(new AdSegment(
+                    start,
+                    end,
+                    item.optString("ad_type", "sponsor"),
+                    item.optString("brand", ""),
+                    item.optString("summary", "")
+            ));
+        }
     }
 
     static ReportResult submitClipSync(

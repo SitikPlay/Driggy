@@ -35,13 +35,6 @@ CREATE INDEX IF NOT EXISTS idx_user_badges_badge_id
 -- Каталог значков по умолчанию (названия файлов иконок строго совпадают с полем icon)
 INSERT INTO badges (id, name, description, icon, sort_order) VALUES
     (
-        'admin',
-        'Администратор',
-        'Администратор Driggy с правом выдачи значков пользователям.',
-        'admin',
-        0
-    ),
-    (
         'tester',
         'супер-мега-дупер-ультра-мупер купер-тестер',
         'Выдано за активное тестирование, поиск багов и отладку сборок Driggy.',

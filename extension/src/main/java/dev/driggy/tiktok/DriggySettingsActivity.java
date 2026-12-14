@@ -85,6 +85,7 @@ public final class DriggySettingsActivity extends Activity {
     private boolean adminOwnersLoaded;
     private boolean adminAutoFetchStarted;
     private FrameLayout rootHost;
+    private ScrollView activeScrollView;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -159,11 +160,6 @@ public final class DriggySettingsActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (currentPage == PAGE_ADMIN) {
-            currentPage = PAGE_PROFILE;
-            rebuildUi(false, null, -1);
-            return;
-        }
         if (currentPage != PAGE_MENU) {
             currentPage = PAGE_MENU;
             rebuildUi(false, null, -1);
@@ -194,6 +190,9 @@ public final class DriggySettingsActivity extends Activity {
 
     private void rebuildUi(boolean showShapeLoader, String loaderCaption, int slideDir) {
         try {
+            final int savedScrollY = (slideDir == 0 && activeScrollView != null)
+                    ? activeScrollView.getScrollY()
+                    : 0;
             skin = DriggyThemeSkin.remembered(this);
             int activeAccent = AccentHook.colour();
             m3 = DriggyMd3.Palette.build(this, skin.dark, activeAccent);
@@ -209,9 +208,10 @@ public final class DriggySettingsActivity extends Activity {
 
             shell.addView(buildTopBar());
 
-            ScrollView scroll = new ScrollView(this);
+            final ScrollView scroll = new ScrollView(this);
             scroll.setFillViewport(true);
             scroll.setVerticalScrollBarEnabled(false);
+            activeScrollView = scroll;
 
             LinearLayout content = new LinearLayout(this);
             content.setOrientation(LinearLayout.VERTICAL);
@@ -253,7 +253,17 @@ public final class DriggySettingsActivity extends Activity {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             setContentView(rootHost);
 
-            animateContentEntrance(content, slideDir);
+            if (savedScrollY > 0) {
+                scroll.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        scroll.scrollTo(0, savedScrollY);
+                    }
+                });
+            }
+            if (slideDir != 0) {
+                animateContentEntrance(content, slideDir);
+            }
 
             if (showShapeLoader) {
                 showThemeLoaderOverlay(loaderCaption);
@@ -540,7 +550,7 @@ public final class DriggySettingsActivity extends Activity {
                     "Панель администратора",
                     hasKey
                             ? "Выдача и снятие значков по UID в базе Neon"
-                            : "Выдача значков по UID • введите ключ на устройстве",
+                            : "Выдача значков по UID • требуется пароль Neon",
                     new View.OnClickListener() {
                         @Override
                         public void onClick(View v) {
@@ -1115,7 +1125,11 @@ public final class DriggySettingsActivity extends Activity {
         items.add(featureItem(DriggyMd3.ShapeKind.CLOVER, DriggyMd3.GlyphKind.FEED,
                 DriggyConfig.KEY_HIDE_ADS, true,
                 "Скрывать рекламу",
-                "Убирает рекламные карточки в ленте и прелоад-баннеры"));
+                "Убирает рекламные посты, спонсорские/промо-карточки, Soft-Ad и скроллит рекламу в потоке"));
+        items.add(featureItem(DriggyMd3.ShapeKind.SOFT_HEX, DriggyMd3.GlyphKind.SHIELD,
+                DriggyConfig.KEY_AI_AUTO_AD_SKIP, true,
+                "Автопропуск рекламы (ИИ)",
+                "Нейросеть Gemini + кэш Neon находят встроенные интеграции по кадрам и автоматически перематывают их"));
         items.add(featureItem(DriggyMd3.ShapeKind.SQUIRCLE, DriggyMd3.GlyphKind.CLIP_SHORT,
                 DriggyConfig.KEY_HIDE_SHORT_CLIPS, false,
                 "Фильтр коротких клипов (< 7 сек)",
@@ -1251,6 +1265,49 @@ public final class DriggySettingsActivity extends Activity {
             tvAccount.setLineSpacing(0f, 1.3f);
             accountCard.addView(tvAccount);
 
+            List<BadgeHook.BadgeDef> previewBadges = BadgeHook.visibleBadgesForUid(this, self.uid);
+            LinearLayout previewRow = new LinearLayout(this);
+            previewRow.setOrientation(LinearLayout.HORIZONTAL);
+            previewRow.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams prLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            prLp.topMargin = dp(8);
+            if (!DriggyConfig.badgesEnabled() || previewBadges.isEmpty()) {
+                TextView offHint = new TextView(this);
+                offHint.setText(!DriggyConfig.badgesEnabled()
+                        ? "Предпросмотр: значки скрыты"
+                        : "Предпросмотр: нет активных значков");
+                offHint.setTextColor(m3.onSurfaceVariant);
+                offHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+                previewRow.addView(offHint);
+            } else {
+                TextView prevLbl = new TextView(this);
+                prevLbl.setText("Сейчас у ника:");
+                prevLbl.setTextColor(m3.onSurfaceVariant);
+                prevLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+                LinearLayout.LayoutParams plLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                plLp.rightMargin = dp(8);
+                previewRow.addView(prevLbl, plLp);
+                for (int pIdx = 0; pIdx < previewBadges.size(); pIdx++) {
+                    final BadgeHook.BadgeDef pDef = previewBadges.get(pIdx);
+                    Bitmap pBmp = BadgeHook.loadBadgeBitmap(this, pDef, dp(22));
+                    ImageView piv = new ImageView(this);
+                    piv.setImageBitmap(pBmp);
+                    piv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                    piv.setOnClickListener(new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            DriggyMd3.showBadgeDetailsDialog(DriggySettingsActivity.this, pDef);
+                        }
+                    });
+                    LinearLayout.LayoutParams pivLp = new LinearLayout.LayoutParams(dp(22), dp(22));
+                    pivLp.rightMargin = dp(6);
+                    previewRow.addView(piv, pivLp);
+                }
+            }
+            accountCard.addView(previewRow, prLp);
+
             TextView tvAuthNote = new TextView(this);
             tvAuthNote.setText("Вход через Google (AppAuth) и стандартный вход работают автоматически.");
             tvAuthNote.setTextColor(m3.onSurfaceVariant);
@@ -1305,28 +1362,6 @@ public final class DriggySettingsActivity extends Activity {
         }
         parent.addView(accountCard);
 
-        // Эксклюзивная точка входа в админку — ТОЛЬКО для UID администратора
-        if (BadgeHook.isAdminAccount(self)) {
-            addSectionHeader(parent, "Администрирование");
-            List<GroupItem> adminItems = new ArrayList<GroupItem>();
-            boolean hasKey = !DriggyConfig.adminSecret().isEmpty();
-            adminItems.add(GroupItem.nav(
-                    DriggyMd3.ShapeKind.SOFT_HEX,
-                    DriggyMd3.GlyphKind.SHIELD,
-                    "Панель администратора",
-                    hasKey
-                            ? "Выдача и снятие значков по UID в базе Neon"
-                            : "Выдача значков по UID • введите ключ администратора",
-                    new View.OnClickListener() {
-                        @Override
-                        public void onClick(View v) {
-                            navigateTo(PAGE_ADMIN);
-                        }
-                    }
-            ));
-            addGroupedSection(parent, adminItems);
-        }
-
         // Общие настройки показа значков рядом с никами везде в приложении
         final List<BadgeHook.BadgeDef> myBadges = self != null
                 ? BadgeHook.badgesForUid(this, self.uid)
@@ -1368,6 +1403,14 @@ public final class DriggySettingsActivity extends Activity {
                                 checked ? "Значки включены везде" : "Значки скрыты во всём приложении",
                                 null, null
                         );
+                        new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (!isFinishing() && !isDestroyed() && currentPage == PAGE_PROFILE) {
+                                    rebuildUi(false, null, 0);
+                                }
+                            }
+                        }, 160L);
                     }
                 }
         ));
@@ -1656,8 +1699,8 @@ public final class DriggySettingsActivity extends Activity {
 
         TextView tvKeyInfo = new TextView(this);
         tvKeyInfo.setText(secret.isEmpty()
-                ? "Введите Bearer-ключ ADMIN_SECRET с вашего ПК (Driggy/neon-backend/.env.secrets). Ключ хранится только в приватных настройках этого телефона и не вшивается в APK."
-                : ("Ключ сохранён на устройстве (" + secret.length() + " симв.) • управление БД Neon и облачным снимком активно."));
+                ? "Задайте свой короткий пароль (от 6 символов) в переменной ADMIN_SECRET в облаке Neon (console.neon.tech → проект Driggy → Functions → api) и введите его здесь. На ПК секреты не хранятся; пароль сохраняется только в памяти этого телефона."
+                : ("Пароль сохранён на устройстве (" + secret.length() + " симв.) • управление БД Neon и облачным снимком активно."));
         tvKeyInfo.setTextColor(secret.isEmpty() ? m3.onSurfaceVariant : m3.onSurface);
         tvKeyInfo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         tvKeyInfo.setLineSpacing(0f, 1.25f);
@@ -1669,7 +1712,7 @@ public final class DriggySettingsActivity extends Activity {
         TextView setKeyBtn = DriggyMd3.makeFilledButton(
                 this,
                 m3,
-                secret.isEmpty() ? "Ввести ключ" : "Сменить ключ",
+                secret.isEmpty() ? "Ввести пароль" : "Сменить пароль",
                 new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
@@ -1682,7 +1725,7 @@ public final class DriggySettingsActivity extends Activity {
         keyBtns.addView(setKeyBtn, kLp);
 
         if (!secret.isEmpty()) {
-            TextView clearKeyBtn = DriggyMd3.makeOutlinedButton(this, m3, "Удалить ключ", new View.OnClickListener() {
+            TextView clearKeyBtn = DriggyMd3.makeOutlinedButton(this, m3, "Удалить пароль", new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
                     DriggyConfig.setAdminSecret("");
@@ -1693,7 +1736,7 @@ public final class DriggySettingsActivity extends Activity {
                     adminOwners.clear();
                     adminAutoFetchStarted = false;
                     rebuildUi(false, null, 0);
-                    DriggyMd3.showOverlaySnackbar(DriggySettingsActivity.this, "Ключ удалён с устройства", null, null);
+                    DriggyMd3.showOverlaySnackbar(DriggySettingsActivity.this, "Пароль удалён с устройства", null, null);
                 }
             });
             keyBtns.addView(clearKeyBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -1951,7 +1994,7 @@ public final class DriggySettingsActivity extends Activity {
     private void loadAdminUserBadges(final String uid, final boolean showToastFeedback) {
         final String secret = DriggyConfig.adminSecret();
         if (secret.isEmpty()) {
-            adminTargetStatus = "Сначала введите ключ администратора.";
+            adminTargetStatus = "Сначала введите пароль администратора.";
             if (showToastFeedback) {
                 DriggyMd3.showOverlaySnackbar(this, adminTargetStatus, null, null);
                 rebuildUi(false, null, 0);
@@ -1997,7 +2040,7 @@ public final class DriggySettingsActivity extends Activity {
         final String secret = DriggyConfig.adminSecret();
         if (secret.isEmpty()) {
             if (showToastFeedback) {
-                DriggyMd3.showOverlaySnackbar(this, "Сначала введите ключ администратора", null, null);
+                DriggyMd3.showOverlaySnackbar(this, "Сначала введите пароль администратора", null, null);
             }
             return;
         }
@@ -2033,7 +2076,7 @@ public final class DriggySettingsActivity extends Activity {
     private void mutateAdminBadge(final String uid, final BadgeHook.BadgeDef badge, final boolean grant) {
         final String secret = DriggyConfig.adminSecret();
         if (secret.isEmpty()) {
-            DriggyMd3.showOverlaySnackbar(this, "Сначала введите ключ администратора", "Ввести", new Runnable() {
+            DriggyMd3.showOverlaySnackbar(this, "Сначала введите пароль администратора", "Ввести", new Runnable() {
                 @Override
                 public void run() {
                     openAdminSecretDialog();
@@ -2080,7 +2123,7 @@ public final class DriggySettingsActivity extends Activity {
     private void openAdminSecretDialog() {
         final EditText input = new EditText(this);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        input.setHint("Вставьте ADMIN_SECRET");
+        input.setHint("Пароль из Neon (от 6 символов)");
         input.setText(DriggyConfig.adminSecret());
         input.setTextColor(m3.onSurface);
         input.setHintTextColor(m3.onSurfaceVariant);
@@ -2097,18 +2140,18 @@ public final class DriggySettingsActivity extends Activity {
                 this,
                 m3,
                 null,
-                "Ключ администратора Neon",
-                "Возьмите значение ADMIN_SECRET из локального файла Driggy/neon-backend/.env.secrets на ПК. Ключ сохраняется только в памяти этого приложения.",
+                "Пароль администратора",
+                "Переменная ADMIN_SECRET задаётся в облачной панели Neon (console.neon.tech → проект Driggy → Functions → api → Environment variables). На ПК секреты не хранятся; введённый пароль остаётся только на этом телефоне.",
                 input,
                 "Сохранить",
                 new DriggyMd3.OnDialogClickListener() {
                     @Override
                     public boolean onClick(Dialog dialog) {
                         String raw = input.getText().toString().trim();
-                        if (raw.isEmpty()) {
+                        if (raw.length() < 6) {
                             DriggyMd3.showOverlaySnackbar(
                                     DriggySettingsActivity.this,
-                                    "Ключ не может быть пустым",
+                                    "Пароль должен содержать минимум 6 символов",
                                     null, null
                             );
                             return false;
@@ -2118,7 +2161,7 @@ public final class DriggySettingsActivity extends Activity {
                         rebuildUi(false, null, 0);
                         DriggyMd3.showOverlaySnackbar(
                                 DriggySettingsActivity.this,
-                                "Ключ администратора сохранён на устройстве",
+                                "Пароль администратора сохранён на устройстве",
                                 null, null
                         );
                         return true;

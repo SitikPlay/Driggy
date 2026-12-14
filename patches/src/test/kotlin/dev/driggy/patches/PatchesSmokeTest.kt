@@ -203,9 +203,25 @@ class PatchesSmokeTest {
             .end method
         """.trimIndent()
 
+        val fakeVideoCellSmali = """
+            .class public final Lcom/ss/android/ugc/aweme/feed/adapter/VideoViewCell;
+            .super Ljava/lang/Object;
+
+            .method public onRenderFirstFrame(LX/070C;)V
+                .registers 8
+                return-void
+            .end method
+
+            .method public onPlayProgressChange(Ljava/lang/String;JJ)V
+                .registers 13
+                return-void
+            .end method
+        """.trimIndent()
+
         val dexBytes = assembleSmaliToDexBytes(
             "FeaturesHarness.smali" to sampleFeaturesSmali,
             "FakeFlags.smali" to fakeFlagReaderSmali,
+            "VideoViewCell.smali" to fakeVideoCellSmali,
         )
         val entry = DexEntry("classes.dex", dexBytes, Opcodes.forApi(23))
         val ctx = PatchExecutionContext(listOf(entry))
@@ -261,6 +277,18 @@ class PatchesSmokeTest {
         assertEquals(Opcode.IF_EQZ, lizInsns[2].opcode)
         val jump = lizInsns[2] as Instruction21t
         assertTrue("if-eqz target code offset must jump past prologue, was ${jump.codeOffset}", jump.codeOffset > 0)
+
+        val vvcCls = verifyCtx.dexEntries.first().classes().first {
+            it.type == "Lcom/ss/android/ugc/aweme/feed/adapter/VideoViewCell;"
+        }
+        val vvcCalled = vvcCls.methods.flatMap { m ->
+            m.implementation!!.instructions
+                .filterIsInstance<ReferenceInstruction>()
+                .mapNotNull { it.reference as? MethodReference }
+                .map { "${it.definingClass}->${it.name}" }
+        }.toSet()
+        assertTrue(vvcCalled.contains("Ldev/driggy/tiktok/PlayerHook;->onVideoFirstFrame"))
+        assertTrue(vvcCalled.contains("Ldev/driggy/tiktok/PlayerHook;->onVideoProgress"))
     }
 
     @Test

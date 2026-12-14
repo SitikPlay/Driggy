@@ -7,7 +7,12 @@
 - `GET /v1/admin/badges/owners` *(Bearer `ADMIN_SECRET`)* — список владельцев значков в базе Neon.
 - `POST /v1/admin/badges/grant` и `POST /v1/admin/badges/revoke` *(Bearer `ADMIN_SECRET`)* — выдача и снятие значка пользователю (`{"uid","badge_id"}`).
 - `POST /v1/ads/report` — приём вырезанного фрагмента видео MP4 (`start_ms..end_ms`), сохранение в приватный бакет `drg-ad-clips` (Neon Object Storage), разметка через Gemini (поддержка ключей Google AI Studio и Vertex AI Express Mode) и запись обучающего примера в таблицу `ad_samples`.
+- `POST /v1/ads/auto-analyze` — автоматический анализ 5–10 ключевых JPEG-кадров и описания ролика для ИИ-пропуска рекламы (с глобальным кэшем результатов в таблице `ad_samples`).
 - `GET /v1/ads/segments?aweme_id=...` — чтение подтверждённых рекламных интервалов по ID видео.
+
+## Настройка пароля администратора в облаке Neon (без локальных файлов секретов на ПК)
+
+Хранить `.env.secrets` на ПК не требуется: переменные `ADMIN_SECRET` (любой ваш пароль от 6 символов) и `AI_API_KEY` живут в облаке Neon (`console.neon.tech` → проект **Driggy** → **Functions** → **api** → **Environment variables**) или задаются при деплое без записи в репозиторий/на диск.
 
 ## Локальный тест и деплой (PowerShell)
 
@@ -16,13 +21,10 @@ cd neon-backend
 npm install
 npm test
 
-# Привязать проект Neon и выгрузить переменные в gitignored .env:
+# Привязать проект Neon:
 neon link --project-id blue-river-40977147 --branch main
 
-# В локальный .env добавьте (не коммитьте!):
-# AI_API_KEY=...
-# ADMIN_SECRET=...
-
-neon deploy --env .env
+# Обновить функцию (переменные облака Neon сохраняются):
+neon functions deploy api --src src/index.ts --wait
 neon functions get api
 ```

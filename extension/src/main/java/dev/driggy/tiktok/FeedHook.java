@@ -32,6 +32,24 @@ public final class FeedHook {
     private static volatile boolean upvoteChecked;
     private static volatile Method cachedAnchorsGetter;
     private static volatile boolean anchorsChecked;
+    private static volatile Method cachedAnchorInfoGetter;
+    private static volatile boolean anchorInfoChecked;
+    private static volatile Method cachedSoftAdGetter;
+    private static volatile boolean softAdChecked;
+    private static volatile Method cachedRawAdGetter;
+    private static volatile boolean rawAdChecked;
+    private static volatile Method cachedLinkAdGetter;
+    private static volatile boolean linkAdChecked;
+    private static volatile Method cachedAdScheduleGetter;
+    private static volatile boolean adScheduleChecked;
+    private static volatile Method cachedAdSourceGetter;
+    private static volatile boolean adSourceChecked;
+    private static volatile Method cachedBrandAccountsGetter;
+    private static volatile boolean brandAccountsChecked;
+    private static volatile Method cachedCommerceListGetter;
+    private static volatile boolean commerceListChecked;
+    private static volatile Method cachedCommerceAuthGetter;
+    private static volatile boolean commerceAuthChecked;
 
     private FeedHook() {}
 
@@ -106,7 +124,7 @@ public final class FeedHook {
             return false;
         }
         Aweme aweme = (Aweme) entry;
-        if (cfg.ads && safeIsAd(aweme)) return true;
+        if (cfg.ads && isAdOrSponsored(aweme)) return true;
         if (cfg.live && isLiveEntry(aweme)) return true;
         if (cfg.photos && isPhotoCarousel(aweme)) return true;
         if (cfg.shop && containsShopAnchor(aweme)) return true;
@@ -116,11 +134,84 @@ public final class FeedHook {
         return false;
     }
 
-    private static boolean safeIsAd(Aweme aweme) {
+    /**
+     * Комплексная проверка рекламного или проплаченного коммерческого поста TikTok:
+     * стандартные объявления (isAd / isSoftAd / AwemeRawAd / LinkAdData / AdSchedule)
+     * и коммерческая разметка AwemeCommerceStruct (BrandedContent / PseudoAd / ContextualAd).
+     */
+    public static boolean isAdOrSponsored(Aweme aweme) {
+        if (aweme == null) return false;
         try {
-            return aweme.isAd();
+            if (aweme.isAd()) return true;
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (Boolean.TRUE.equals(invokeZeroArg(resolveSoftAdGetter(), aweme))) return true;
+            if (invokeZeroArg(resolveRawAdGetter(), aweme) != null) return true;
+            if (invokeZeroArg(resolveLinkAdGetter(), aweme) != null) return true;
+            Object schedule = invokeZeroArg(resolveAdScheduleGetter(), aweme);
+            if (schedule instanceof String && !((String) schedule).trim().isEmpty()) return true;
+            Object adSrc = invokeZeroArg(resolveAdSourceGetter(), aweme);
+            if (adSrc instanceof Number && ((Number) adSrc).intValue() > 0) return true;
+            Object brands = invokeZeroArg(resolveBrandAccountsGetter(), aweme);
+            if (brands instanceof List && !((List<?>) brands).isEmpty()) return true;
+            Object comList = invokeZeroArg(resolveCommerceListGetter(), aweme);
+            if (comList instanceof List && !((List<?>) comList).isEmpty()) return true;
+            Object commerce = invokeZeroArg(resolveCommerceAuthGetter(), aweme);
+            if (commerce != null && isCommercialStructAd(commerce)) return true;
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    private static boolean isCommercialStructAd(Object commerce) {
+        if (commerce == null) return false;
+        if (readBoolMethod(commerce, "isBrandedContent")
+                || readBoolMethod(commerce, "isContextualAd")
+                || readBoolMethod(commerce, "isDiversionAd")
+                || readBoolMethod(commerce, "isPseudoAd")) {
+            return true;
+        }
+        if (readIntMethod(commerce, "getAdSource") > 0 || readIntMethod(commerce, "getDarkPostStatus") > 0) {
+            return true;
+        }
+        try {
+            Object pseudo = commerce.getClass().getMethod("getPseudoAdData").invoke(commerce);
+            if (pseudo != null) return true;
+        } catch (Throwable ignored) {
+        }
+        try {
+            Object adId = commerce.getClass().getMethod("getAdId").invoke(commerce);
+            if (adId instanceof String && !((String) adId).trim().isEmpty()) return true;
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    private static boolean readBoolMethod(Object target, String name) {
+        try {
+            Object v = target.getClass().getMethod(name).invoke(target);
+            return Boolean.TRUE.equals(v);
         } catch (Throwable ignored) {
             return false;
+        }
+    }
+
+    private static int readIntMethod(Object target, String name) {
+        try {
+            Object v = target.getClass().getMethod(name).invoke(target);
+            return v instanceof Number ? ((Number) v).intValue() : 0;
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    private static Object invokeZeroArg(Method m, Object target) {
+        if (m == null || target == null) return null;
+        try {
+            return m.invoke(target);
+        } catch (Throwable ignored) {
+            return null;
         }
     }
 
@@ -177,18 +268,146 @@ public final class FeedHook {
 
     private static boolean containsShopAnchor(Aweme aweme) {
         try {
+            Method infoM = resolveAnchorInfoGetter();
+            if (infoM != null) {
+                Object singleAnchor = infoM.invoke(aweme);
+                if (singleAnchor != null && looksCommercialAnchor(singleAnchor.toString())) {
+                    return true;
+                }
+            }
             Method m = resolveAnchorsGetter();
             if (m == null) return false;
             Object anchors = m.invoke(aweme);
             if (!(anchors instanceof List)) return false;
             for (Object anchor : (List<?>) anchors) {
-                if (anchor != null && anchor.toString().toLowerCase(Locale.ROOT).contains("shop")) {
+                if (anchor != null && looksCommercialAnchor(anchor.toString())) {
                     return true;
                 }
             }
         } catch (Throwable ignored) {
         }
         return false;
+    }
+
+    private static boolean looksCommercialAnchor(String text) {
+        String lower = text.toLowerCase(Locale.ROOT);
+        return lower.contains("shop") || lower.contains("ecom") || lower.contains("affiliate");
+    }
+
+    private static Method resolveOptionalAwemeMethod(String name) {
+        try {
+            return Aweme.class.getMethod(name);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static Method resolveSoftAdGetter() {
+        if (!softAdChecked) {
+            synchronized (FeedHook.class) {
+                if (!softAdChecked) {
+                    cachedSoftAdGetter = resolveOptionalAwemeMethod("isSoftAd");
+                    softAdChecked = true;
+                }
+            }
+        }
+        return cachedSoftAdGetter;
+    }
+
+    private static Method resolveRawAdGetter() {
+        if (!rawAdChecked) {
+            synchronized (FeedHook.class) {
+                if (!rawAdChecked) {
+                    cachedRawAdGetter = resolveOptionalAwemeMethod("getAwemeRawAd");
+                    rawAdChecked = true;
+                }
+            }
+        }
+        return cachedRawAdGetter;
+    }
+
+    private static Method resolveLinkAdGetter() {
+        if (!linkAdChecked) {
+            synchronized (FeedHook.class) {
+                if (!linkAdChecked) {
+                    cachedLinkAdGetter = resolveOptionalAwemeMethod("getLinkAdData");
+                    linkAdChecked = true;
+                }
+            }
+        }
+        return cachedLinkAdGetter;
+    }
+
+    private static Method resolveAdScheduleGetter() {
+        if (!adScheduleChecked) {
+            synchronized (FeedHook.class) {
+                if (!adScheduleChecked) {
+                    cachedAdScheduleGetter = resolveOptionalAwemeMethod("getAdSchedule");
+                    adScheduleChecked = true;
+                }
+            }
+        }
+        return cachedAdScheduleGetter;
+    }
+
+    private static Method resolveAdSourceGetter() {
+        if (!adSourceChecked) {
+            synchronized (FeedHook.class) {
+                if (!adSourceChecked) {
+                    cachedAdSourceGetter = resolveOptionalAwemeMethod("getAdAwemeSource");
+                    adSourceChecked = true;
+                }
+            }
+        }
+        return cachedAdSourceGetter;
+    }
+
+    private static Method resolveBrandAccountsGetter() {
+        if (!brandAccountsChecked) {
+            synchronized (FeedHook.class) {
+                if (!brandAccountsChecked) {
+                    cachedBrandAccountsGetter = resolveOptionalAwemeMethod("getBrandContentAccounts");
+                    brandAccountsChecked = true;
+                }
+            }
+        }
+        return cachedBrandAccountsGetter;
+    }
+
+    private static Method resolveCommerceListGetter() {
+        if (!commerceListChecked) {
+            synchronized (FeedHook.class) {
+                if (!commerceListChecked) {
+                    cachedCommerceListGetter = resolveOptionalAwemeMethod("getCommerceConfigDataList");
+                    commerceListChecked = true;
+                }
+            }
+        }
+        return cachedCommerceListGetter;
+    }
+
+    private static Method resolveCommerceAuthGetter() {
+        if (!commerceAuthChecked) {
+            synchronized (FeedHook.class) {
+                if (!commerceAuthChecked) {
+                    cachedCommerceAuthGetter = resolveOptionalAwemeMethod("getCommerceVideoAuthInfo");
+                    commerceAuthChecked = true;
+                }
+            }
+        }
+        return cachedCommerceAuthGetter;
+    }
+
+    private static Method resolveAnchorInfoGetter() {
+        if (!anchorInfoChecked) {
+            synchronized (FeedHook.class) {
+                if (!anchorInfoChecked) {
+                    cachedAnchorInfoGetter = resolveOptionalAwemeMethod("getAnchorInfo");
+                    anchorInfoChecked = true;
+                }
+            }
+        }
+        return cachedAnchorInfoGetter;
     }
 
     private static Method resolveUpvoteGetter() {

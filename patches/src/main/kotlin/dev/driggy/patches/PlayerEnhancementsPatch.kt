@@ -40,6 +40,7 @@ object PlayerEnhancementsPatch : BytecodePatch {
     private const val FLAGS_HOOK = "Ldev/driggy/tiktok/FlagsHook;"
     private const val SETTINGS_MANAGER = "Lcom/bytedance/ies/abmock/SettingsManager;"
     private const val DIGG_ABILITY = "Lcom/ss/android/ugc/feed/platform/panel/digg/IDiggComponentAbility;"
+    private const val VIDEO_VIEW_CELL = "Lcom/ss/android/ugc/aweme/feed/adapter/VideoViewCell;"
     private const val VISUAL_TAG_TRIGGER = "Lcom/ss/android/ugc/aweme/search/entry/visualsearch/ui/SearchVisualTagComponentTrigger;"
     private const val VISUAL_SEARCH_ENTRY_IMPL = "Lcom/ss/android/ugc/aweme/search/common/communicate/SearchVisualSearchEntryServiceImpl;"
     private const val VIDEO_ITEM_PARAMS = "Lcom/ss/android/ugc/aweme/feed/model/VideoItemParams;"
@@ -110,6 +111,7 @@ object PlayerEnhancementsPatch : BytecodePatch {
         val pass1Markers = listOf(
             "setSeekBarShowType",
             "handleDoubleClick",
+            "VideoViewCell",
             "long_press_speed_up_lock",
             "enable_normal_splash_ad",
             "show_visual_search_entrance",
@@ -117,7 +119,7 @@ object PlayerEnhancementsPatch : BytecodePatch {
             "SearchVisualSearchEntryServiceImpl",
         )
 
-        // Проход 1: перехватываем setSeekBarShowType, handleDoubleClick и находим читатель экспериментов.
+        // Проход 1: перехватываем setSeekBarShowType, handleDoubleClick, VideoViewCell и находим читатель экспериментов.
         context.forEachDex(quickByteMarkers = pass1Markers, parallelism = 4) { entry ->
             val dexFile = entry.dexFile()
             val seekMask = PatchHelpers.buildTargetMethodMask(dexFile, seekbarRules)
@@ -129,6 +131,27 @@ object PlayerEnhancementsPatch : BytecodePatch {
             var localPauseSearch = 0
             for (cls in entry.classes()) {
                 if (cls.type.startsWith("Ldev/driggy/tiktok/")) continue
+
+                if (cls.type == VIDEO_VIEW_CELL) {
+                    for (method in cls.methods) {
+                        val impl = method.implementation ?: continue
+                        val params = method.parameterTypes.map { it.toString() }
+                        if (method.name == "onRenderFirstFrame" && params.size == 1 && method.returnType == "V") {
+                            tryInjectVideoFirstFramePrologue(method, impl)?.let {
+                                entry.replaceMethod(cls, method, it)
+                                localSeek++
+                            }
+                        } else if (method.name == "onPlayProgressChange"
+                            && params == listOf("Ljava/lang/String;", "J", "J")
+                            && method.returnType == "V"
+                        ) {
+                            tryInjectVideoProgressPrologue(method, impl)?.let {
+                                entry.replaceMethod(cls, method, it)
+                                localSeek++
+                            }
+                        }
+                    }
+                }
 
                 if (cls.type == VISUAL_TAG_TRIGGER || cls.type == VISUAL_SEARCH_ENTRY_IMPL) {
                     for (method in cls.methods) {
@@ -379,4 +402,59 @@ object PlayerEnhancementsPatch : BytecodePatch {
         } else {
             BuilderInstruction3rc(Opcode.INVOKE_STATIC_RANGE, keyReg, 1, ref)
         }
+
+    private fun tryInjectVideoFirstFramePrologue(
+        method: com.android.tools.smali.dexlib2.iface.Method,
+        impl: com.android.tools.smali.dexlib2.iface.MethodImplementation,
+    ): MutableMethodImplementation? {
+        if (impl.tryBlocks.any { it.startCodeAddress == 0 }) return null
+        val insns = impl.instructions.toList()
+        if (insns.isEmpty()) return null
+        if (insns.take(2).any { ((it as? ReferenceInstruction)?.reference as? MethodReference)?.definingClass == PLAYER_HOOK }) {
+            return null
+        }
+        val params = method.parameterTypes.map { it.toString() }
+        val paramSlots = 1 + params.fold(0) { acc, t -> acc + if (t == "J" || t == "D") 2 else 1 }
+        val p0Reg = impl.registerCount - paramSlots
+        if (p0Reg < 0) return null
+
+        val mutable = MutableMethodImplementation(impl)
+        val hookRef = ImmutableMethodReference(
+            PLAYER_HOOK,
+            "onVideoFirstFrame",
+            listOf("Ljava/lang/Object;"),
+            "V",
+        )
+        mutable.addInstruction(0, BuilderInstruction35c_or_3rc(p0Reg, hookRef))
+        return mutable
+    }
+
+    private fun tryInjectVideoProgressPrologue(
+        method: com.android.tools.smali.dexlib2.iface.Method,
+        impl: com.android.tools.smali.dexlib2.iface.MethodImplementation,
+    ): MutableMethodImplementation? {
+        if (impl.tryBlocks.any { it.startCodeAddress == 0 }) return null
+        val insns = impl.instructions.toList()
+        if (insns.isEmpty()) return null
+        if (insns.take(2).any { ((it as? ReferenceInstruction)?.reference as? MethodReference)?.definingClass == PLAYER_HOOK }) {
+            return null
+        }
+        val params = method.parameterTypes.map { it.toString() }
+        val paramSlots = 1 + params.fold(0) { acc, t -> acc + if (t == "J" || t == "D") 2 else 1 } // 6 регистров (this, String, long, long)
+        val firstParamReg = impl.registerCount - paramSlots
+        if (firstParamReg < 0) return null
+
+        val mutable = MutableMethodImplementation(impl)
+        val hookRef = ImmutableMethodReference(
+            PLAYER_HOOK,
+            "onVideoProgress",
+            listOf("Ljava/lang/Object;", "Ljava/lang/String;", "J", "J"),
+            "V",
+        )
+        mutable.addInstruction(
+            0,
+            BuilderInstruction3rc(Opcode.INVOKE_STATIC_RANGE, firstParamReg, paramSlots, hookRef),
+        )
+        return mutable
+    }
 }
