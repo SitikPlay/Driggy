@@ -164,7 +164,7 @@ public final class PlayerHook {
         try {
             final Aweme aweme = extractAwemeFromCell(cell);
             if (aweme == null) return;
-            final String aid = aweme.getAid();
+            final String aid = ShareHook.extractAid(aweme);
             if (aid == null || aid.trim().isEmpty()) return;
 
             final long durationMs = ShareHook.resolveDurationMs(aweme);
@@ -195,8 +195,13 @@ public final class PlayerHook {
                 return;
             }
 
-            final String authorUid = aweme.getAuthorUid();
-            final String caption = aweme.getDesc();
+            final String authorUid = ShareHook.extractAuthorUid(aweme);
+            String rawDesc = "";
+            try {
+                rawDesc = aweme.getDesc();
+            } catch (Throwable ignored) {
+            }
+            final String caption = rawDesc != null ? rawDesc : "";
             final List<String> videoUrls = ShareHook.collectVideoUrls(aweme);
 
             AI_ANALYZE_EXECUTOR.execute(new Runnable() {

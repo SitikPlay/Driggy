@@ -29,10 +29,6 @@ public class Aweme {
         throw new UnsupportedOperationException("stub");
     }
 
-    public String getAuthorUid() {
-        throw new UnsupportedOperationException("stub");
-    }
-
     public String getDesc() {
         throw new UnsupportedOperationException("stub");
     }

@@ -395,7 +395,7 @@ public final class ShareHook {
         return null;
     }
 
-    private static String extractAid(Aweme aweme) {
+    static String extractAid(Aweme aweme) {
         if (aweme == null) return "";
         try {
             return safeString(aweme.getAid());
@@ -410,7 +410,7 @@ public final class ShareHook {
         return raw instanceof String ? safeString((String) raw) : "";
     }
 
-    private static String extractAuthorUid(Aweme aweme) {
+    static String extractAuthorUid(Aweme aweme) {
         if (aweme == null) return "";
         try {
             Object val = aweme.getClass().getMethod("getAuthorUid").invoke(aweme);
