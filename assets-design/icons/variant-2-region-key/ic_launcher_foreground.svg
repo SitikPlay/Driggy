@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="108" height="108">
+  <!-- Safe zone [21..87]: D + меридианы региона и ключевая точка -->
+  <path d="M35 30h16.5C65.2 30 74 39.2 74 54s-8.8 24-22.5 24H35a2.5 2.5 0 0 1-2.5-2.5v-43A2.5 2.5 0 0 1 35 30z" fill="none" stroke="#FFFFFF" stroke-width="7.8" stroke-linejoin="round"/>
+  <path d="M44 37.5c10 0 17.5 7.4 17.5 16.5S54 70.5 44 70.5" fill="none" stroke="#B7CEFF" stroke-width="3.6" stroke-linecap="round"/>
+  <line x1="34" y1="54" x2="72" y2="54" stroke="#B7CEFF" stroke-width="3.6" stroke-linecap="round"/>
+  <circle cx="53.5" cy="54" r="5.4" fill="#FFFFFF"/>
+</svg>

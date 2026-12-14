@@ -1,0 +1,114 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { Readable } from "node:stream";
+import { forwardNodeHttp } from "../src/relay.mjs";
+
+function makeMockRes() {
+  const headers = new Map();
+  let body = Buffer.alloc(0);
+  return {
+    statusCode: 200,
+    setHeader(k, v) {
+      headers.set(k.toLowerCase(), v);
+    },
+    getHeader(k) {
+      return headers.get(k.toLowerCase());
+    },
+    end(chunk) {
+      if (chunk) body = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+    },
+    getBodyText() {
+      return body.toString("utf8");
+    },
+  };
+}
+
+test("relay rejects unknown routes with 404 without calling upstream", async () => {
+  let called = false;
+  const req = Readable.from([]);
+  req.url = "/etc/passwd";
+  req.method = "GET";
+  req.headers = {};
+  const res = makeMockRes();
+
+  await forwardNodeHttp(req, res, {
+    fetchImpl: async () => {
+      called = true;
+      return new Response("{}");
+    },
+  });
+
+  assert.equal(called, false);
+  assert.equal(res.statusCode, 404);
+});
+
+test("relay forwards /v1/badges/snapshot with If-None-Match and ETag", async () => {
+  let seenUrl = "";
+  let seenEtag = "";
+  const req = Readable.from([]);
+  req.url = "/v1/badges/snapshot";
+  req.method = "GET";
+  req.headers = { "if-none-match": '"abc123"' };
+  const res = makeMockRes();
+
+  await forwardNodeHttp(req, res, {
+    upstreamUrl: "https://example.invalid",
+    fetchImpl: async (url, init) => {
+      seenUrl = url;
+      seenEtag = init.headers["if-none-match"] || "";
+      return new Response(JSON.stringify({ badges: [], owners: {} }), {
+        status: 200,
+        headers: {
+          "content-type": "application/json; charset=utf-8",
+          etag: '"def456"',
+        },
+      });
+    },
+  });
+
+  assert.equal(seenUrl, "https://example.invalid/v1/badges/snapshot");
+  assert.equal(seenEtag, '"abc123"');
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.getHeader("etag"), '"def456"');
+});
+
+test("relay forwards POST /v1/ads/report body to upstream", async () => {
+  let seenBody = "";
+  const payload = JSON.stringify({ aweme_id: "123", start_ms: 0, end_ms: 2000 });
+  const req = Readable.from([Buffer.from(payload)]);
+  req.url = "/v1/ads/report";
+  req.method = "POST";
+  req.headers = { "content-type": "application/json" };
+  const res = makeMockRes();
+
+  await forwardNodeHttp(req, res, {
+    upstreamUrl: "https://example.invalid",
+    fetchImpl: async (_url, init) => {
+      seenBody = Buffer.from(init.body).toString("utf8");
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    },
+  });
+
+  assert.equal(seenBody, payload);
+  assert.equal(res.statusCode, 200);
+});
+
+test("relay handles Vercel __driggy_path rewrite and preserves query parameters", async () => {
+  let seenUrl = "";
+  const req = Readable.from([]);
+  req.url = "/api/index?__driggy_path=/v1/badges/prefix&p=be4d";
+  req.method = "GET";
+  req.headers = {};
+  const res = makeMockRes();
+
+  await forwardNodeHttp(req, res, {
+    upstreamUrl: "https://example.invalid",
+    fetchImpl: async (url) => {
+      seenUrl = url;
+      return new Response(JSON.stringify({ owners: {} }), { status: 200 });
+    },
+  });
+
+  assert.equal(seenUrl, "https://example.invalid/v1/badges/prefix?p=be4d");
+  assert.equal(res.statusCode, 200);
+});

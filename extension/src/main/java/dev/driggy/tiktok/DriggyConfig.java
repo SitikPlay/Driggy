@@ -1,0 +1,547 @@
+/*
+ * Driggy — модификация клиента TikTok для Android.
+ * Copyright (C) 2026 Driggy Contributors
+ *
+ * Написано независимо в рамках проекта Driggy.
+ * Лицензия: GNU General Public License v3.0 or later (см. LICENSE и NOTICE.md).
+ */
+package dev.driggy.tiktok;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.os.Build;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.util.Locale;
+import java.util.Properties;
+
+/**
+ * Локальная конфигурация всех функций Driggy внутри TikTok.
+ *
+ * Все настройки хранятся локально в {@code SharedPreferences("driggy_prefs", MODE_PRIVATE)},
+ * с опциональной первичной загрузкой из {@code driggy.properties} в папке приложения.
+ * Никаких сетевых запросов и сторонних серверов.
+ */
+public final class DriggyConfig {
+
+    private static final String PREFS_NAME = "driggy_prefs";
+    private static final String FILE_CONFIG = "driggy.properties";
+
+    public static final int ACCENT_MODE_CUSTOM = 0;
+    public static final int ACCENT_MODE_MATERIAL_YOU = 1;
+    public static final int THEME_BASE = 0;
+    public static final int THEME_MATERIAL_YOU = 1;
+    public static final int DEFAULT_ACCENT = 0xFF1BBF7E;
+
+    // Встроенный адрес read-only/AI backend через Vercel relay (без секретов и ключей в APK)
+    public static final String GITHUB_REPO = "SitikPlay/Driggy";
+    public static final String DEFAULT_BADGE_API_URL = "https://driggy-api.vercel.app";
+    private static final String LEGACY_BADGE_API_URL = "https://br-steep-meadow-bgyc3zkw-api.compute.c-9.eu-central-1.aws.neon.tech";
+    public static final int DEFAULT_BADGE_SYNC_MINUTES = 30;
+
+    // Ключи настроек
+    public static final String KEY_INITIALIZED = "driggy_initialized_v1";
+    public static final String KEY_REGION_ENABLED = "region_enabled";
+    public static final String KEY_REGION_COUNTRY = "region_country";
+    public static final String KEY_GOOGLE_AUTH_FALLBACK = "google_auth_fallback";
+    public static final String KEY_BADGE_API_URL = "badge_api_url";
+    public static final String KEY_BADGE_SYNC_MINUTES = "badge_sync_minutes";
+    public static final String KEY_UI_THEME_MODE = "ui_theme_mode";
+    public static final String KEY_ACCENT_MODE = "accent_mode";
+    public static final String KEY_ACCENT_COLOR = "accent_color";
+    public static final String KEY_LOADING_SHAPES = "loading_shapes";
+    public static final String KEY_DISGUISE_TIKTOK = "disguise_as_tiktok";
+
+    public static final String KEY_NO_WATERMARK = "no_watermark";
+    public static final String KEY_ALWAYS_SAVE = "always_save";
+    public static final String KEY_ALWAYS_SEEKBAR = "always_seekbar";
+    public static final String KEY_SPEED_LOCK = "speed_lock";
+    public static final String KEY_ANTI_DOUBLE_LIKE = "anti_double_like";
+    public static final String KEY_MUTE_ON_START = "mute_on_start";
+
+    public static final String KEY_HIDE_ADS = "hide_ads";
+    public static final String KEY_HIDE_SHORT_CLIPS = "hide_short_clips";
+    public static final String KEY_HIDE_REPOSTS = "hide_reposts";
+    public static final String KEY_HIDE_AUTO_DUB = "hide_auto_dub";
+    public static final String KEY_HIDE_LIVE = "hide_live";
+    public static final String KEY_HIDE_TOP_LIVE = "hide_top_live_button";
+    public static final String KEY_HIDE_PHOTOS = "hide_photos";
+    public static final String KEY_HIDE_SHOP = "hide_shop_commerce";
+
+    public static final String KEY_HIDE_PAUSE_SEARCH = "hide_pause_search";
+    public static final String KEY_CLEAN_SHARE_LINKS = "clean_share_links";
+    public static final String KEY_COPY_COMMENTS = "copy_comments";
+    public static final String KEY_COMMENT_REPOST = "comment_repost";
+    public static final String KEY_REPORT_AD_SHARE = "report_ad_share";
+    public static final String KEY_FOCUS_LIMIT_MIN = "focus_limit_min";
+
+    private static final String KEY_SKIN_PAGE = "skin_page";
+    private static final String KEY_SKIN_CARD = "skin_card";
+    private static final String KEY_SKIN_TEXT = "skin_text";
+    private static final String KEY_SKIN_MARGIN = "skin_margin";
+    private static final String KEY_SKIN_RADIUS = "skin_radius";
+
+    public static final class RegionSettings {
+        public final boolean enabled;
+        public final String iso;
+        public final String mccmnc;
+        public final String carrier;
+
+        RegionSettings(boolean enabled, String iso, String mccmnc, String carrier) {
+            this.enabled = enabled;
+            this.iso = iso;
+            this.mccmnc = mccmnc;
+            this.carrier = carrier;
+        }
+    }
+
+    private static final RegionSettings DISABLED = new RegionSettings(false, "", "", "");
+
+    private static volatile RegionSettings cachedRegion;
+    private static volatile Boolean cachedGoogleAuthFallback;
+    private static volatile Integer cachedUiThemeMode;
+    private static volatile Boolean cachedLoadingShapes;
+    private static volatile Boolean cachedDisguiseTiktok;
+    private static volatile Boolean cachedNoWatermark;
+    private static volatile Boolean cachedAlwaysSave;
+    private static volatile Boolean cachedHideAds;
+    private static volatile Boolean cachedHideShortClips;
+    private static volatile Boolean cachedHideReposts;
+    private static volatile Boolean cachedHideAutoDub;
+    private static volatile Boolean cachedHideLive;
+    private static volatile Boolean cachedHideTopLive;
+    private static volatile Boolean cachedHidePhotos;
+    private static volatile Boolean cachedHideShop;
+    private static volatile Boolean cachedAlwaysSeekbar;
+    private static volatile Boolean cachedSpeedLock;
+    private static volatile Boolean cachedAntiDoubleLike;
+    private static volatile Boolean cachedMuteOnStart;
+    private static volatile Boolean cachedHidePauseSearch;
+    private static volatile Boolean cachedCleanShareLinks;
+    private static volatile Boolean cachedCopyComments;
+    private static volatile Boolean cachedCommentRepost;
+    private static volatile Boolean cachedReportAdShare;
+    private static volatile Integer cachedFocusLimitMin;
+
+    private DriggyConfig() {}
+
+    static void warmUp() {
+        prefs();
+        region();
+        AccentHook.colour();
+    }
+
+    public static SharedPreferences prefs() {
+        Context context = AppContext.get();
+        if (context == null) return null;
+        SharedPreferences sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        if (!sp.getBoolean(KEY_INITIALIZED, false)) {
+            seedDefaultsOnce(context, sp);
+        }
+        return sp;
+    }
+
+    private static void seedDefaultsOnce(Context context, SharedPreferences sp) {
+        synchronized (DriggyConfig.class) {
+            if (sp.getBoolean(KEY_INITIALIZED, false)) return;
+            SharedPreferences.Editor ed = sp.edit();
+            Properties fileProps = loadPropertiesFile(context);
+
+            boolean regOn = fileProps != null
+                    ? parseBool(fileProps.getProperty("region_enabled"), true)
+                    : true;
+            String iso = fileProps != null
+                    ? fileProps.getProperty("region_country", RegionCatalog.DEFAULT_ISO)
+                    : RegionCatalog.DEFAULT_ISO;
+            if (iso == null || iso.trim().isEmpty()) iso = RegionCatalog.DEFAULT_ISO;
+
+            ed.putBoolean(KEY_REGION_ENABLED, regOn);
+            ed.putString(KEY_REGION_COUNTRY, iso.trim().toLowerCase(Locale.ROOT));
+            ed.putBoolean(KEY_GOOGLE_AUTH_FALLBACK, true);
+            ed.putString(KEY_BADGE_API_URL, DEFAULT_BADGE_API_URL);
+            ed.putInt(KEY_BADGE_SYNC_MINUTES, DEFAULT_BADGE_SYNC_MINUTES);
+            ed.putInt(KEY_UI_THEME_MODE, THEME_MATERIAL_YOU);
+            ed.putInt(KEY_ACCENT_MODE, Build.VERSION.SDK_INT >= 31 ? ACCENT_MODE_MATERIAL_YOU : ACCENT_MODE_CUSTOM);
+            ed.putInt(KEY_ACCENT_COLOR, DEFAULT_ACCENT);
+            ed.putBoolean(KEY_LOADING_SHAPES, true);
+            ed.putBoolean(KEY_DISGUISE_TIKTOK, false);
+            ed.putBoolean(KEY_NO_WATERMARK, true);
+            ed.putBoolean(KEY_ALWAYS_SAVE, true);
+            ed.putBoolean(KEY_HIDE_ADS, true);
+            ed.putBoolean(KEY_HIDE_SHORT_CLIPS, false);
+            ed.putBoolean(KEY_HIDE_REPOSTS, false);
+            ed.putBoolean(KEY_HIDE_AUTO_DUB, false);
+            ed.putBoolean(KEY_HIDE_LIVE, false);
+            ed.putBoolean(KEY_HIDE_TOP_LIVE, false);
+            ed.putBoolean(KEY_HIDE_PHOTOS, false);
+            ed.putBoolean(KEY_HIDE_SHOP, false);
+            ed.putBoolean(KEY_ALWAYS_SEEKBAR, true);
+            ed.putBoolean(KEY_SPEED_LOCK, true);
+            ed.putBoolean(KEY_ANTI_DOUBLE_LIKE, false);
+            ed.putBoolean(KEY_MUTE_ON_START, false);
+            ed.putBoolean(KEY_HIDE_PAUSE_SEARCH, false);
+            ed.putBoolean(KEY_CLEAN_SHARE_LINKS, true);
+            ed.putBoolean(KEY_COPY_COMMENTS, true);
+            ed.putBoolean(KEY_COMMENT_REPOST, true);
+            ed.putBoolean(KEY_REPORT_AD_SHARE, true);
+            ed.putInt(KEY_FOCUS_LIMIT_MIN, 0);
+            ed.putBoolean(KEY_INITIALIZED, true);
+            ed.apply();
+        }
+    }
+
+    public static RegionSettings region() {
+        RegionSettings known = cachedRegion;
+        if (known != null) return known;
+
+        SharedPreferences sp = prefs();
+        if (sp == null) return DISABLED;
+
+        boolean enabled = sp.getBoolean(KEY_REGION_ENABLED, true);
+        if (!enabled) {
+            cachedRegion = DISABLED;
+            return DISABLED;
+        }
+        String iso = sp.getString(KEY_REGION_COUNTRY, RegionCatalog.DEFAULT_ISO);
+        RegionCatalog.RegionEntry entry = RegionCatalog.findByIso(iso);
+        RegionSettings resolved = new RegionSettings(true, entry.iso, entry.mccmnc, entry.carrier);
+        cachedRegion = resolved;
+        return resolved;
+    }
+
+    public static boolean isRegionEnabled() {
+        return region().enabled;
+    }
+
+    public static String regionIso() {
+        RegionSettings reg = region();
+        if (reg.enabled && !reg.iso.isEmpty()) return reg.iso;
+        SharedPreferences sp = prefs();
+        if (sp == null) return RegionCatalog.DEFAULT_ISO;
+        return RegionCatalog.findByIso(sp.getString(KEY_REGION_COUNTRY, RegionCatalog.DEFAULT_ISO)).iso;
+    }
+
+    public static void setRegionEnabled(boolean enabled) {
+        SharedPreferences sp = prefs();
+        if (sp != null) sp.edit().putBoolean(KEY_REGION_ENABLED, enabled).apply();
+        cachedRegion = null;
+    }
+
+    public static void setRegionCountry(String iso) {
+        RegionCatalog.RegionEntry entry = RegionCatalog.findByIso(iso);
+        SharedPreferences sp = prefs();
+        if (sp != null) {
+            sp.edit()
+                    .putBoolean(KEY_REGION_ENABLED, true)
+                    .putString(KEY_REGION_COUNTRY, entry.iso)
+                    .apply();
+        }
+        cachedRegion = null;
+    }
+
+    public static int uiThemeMode() {
+        Integer known = cachedUiThemeMode;
+        if (known != null) return known.intValue();
+        SharedPreferences sp = prefs();
+        int val = sp == null ? THEME_MATERIAL_YOU : sp.getInt(KEY_UI_THEME_MODE, THEME_MATERIAL_YOU);
+        if (val != THEME_BASE && val != THEME_MATERIAL_YOU) val = THEME_MATERIAL_YOU;
+        cachedUiThemeMode = Integer.valueOf(val);
+        return val;
+    }
+
+    public static void setUiThemeMode(int mode) {
+        int normalized = (mode == THEME_BASE) ? THEME_BASE : THEME_MATERIAL_YOU;
+        cachedUiThemeMode = Integer.valueOf(normalized);
+        boolean shapesForTheme = (normalized == THEME_MATERIAL_YOU);
+        cachedLoadingShapes = Boolean.valueOf(shapesForTheme);
+        SharedPreferences sp = prefs();
+        if (sp != null) {
+            sp.edit()
+                    .putInt(KEY_UI_THEME_MODE, normalized)
+                    .putBoolean(KEY_LOADING_SHAPES, shapesForTheme)
+                    .apply();
+        }
+    }
+
+    public static int accentMode() {
+        SharedPreferences sp = prefs();
+        return sp == null ? ACCENT_MODE_CUSTOM : sp.getInt(KEY_ACCENT_MODE, ACCENT_MODE_CUSTOM);
+    }
+
+    public static int storedAccentColor() {
+        SharedPreferences sp = prefs();
+        return sp == null ? AccentHook.TIKTOK_PINK : sp.getInt(KEY_ACCENT_COLOR, AccentHook.TIKTOK_PINK);
+    }
+
+    public static void setAccentCustom(int color) {
+        SharedPreferences sp = prefs();
+        if (sp != null) {
+            sp.edit()
+                    .putInt(KEY_ACCENT_MODE, ACCENT_MODE_CUSTOM)
+                    .putInt(KEY_ACCENT_COLOR, color)
+                    .apply();
+        }
+        AccentHook.invalidateCache();
+    }
+
+    public static void setAccentMaterialYou() {
+        SharedPreferences sp = prefs();
+        if (sp != null) {
+            sp.edit().putInt(KEY_ACCENT_MODE, ACCENT_MODE_MATERIAL_YOU).apply();
+        }
+        AccentHook.invalidateCache();
+    }
+
+    public static boolean loadingShapes() {
+        return readCachedBool(cachedLoadingShapes, KEY_LOADING_SHAPES, true, v -> cachedLoadingShapes = v);
+    }
+
+    public static boolean disguiseAsTikTok() {
+        return readCachedBool(cachedDisguiseTiktok, KEY_DISGUISE_TIKTOK, false, v -> cachedDisguiseTiktok = v);
+    }
+
+    public static boolean noWatermark() {
+        return readCachedBool(cachedNoWatermark, KEY_NO_WATERMARK, true, v -> cachedNoWatermark = v);
+    }
+
+    public static boolean alwaysAllowSave() {
+        return readCachedBool(cachedAlwaysSave, KEY_ALWAYS_SAVE, true, v -> cachedAlwaysSave = v);
+    }
+
+    public static boolean hideAds() {
+        return readCachedBool(cachedHideAds, KEY_HIDE_ADS, true, v -> cachedHideAds = v);
+    }
+
+    public static boolean hideLive() {
+        return readCachedBool(cachedHideLive, KEY_HIDE_LIVE, false, v -> cachedHideLive = v);
+    }
+
+    public static boolean hideTopLiveButton() {
+        return readCachedBool(cachedHideTopLive, KEY_HIDE_TOP_LIVE, false, v -> cachedHideTopLive = v);
+    }
+
+    public static boolean hidePhotos() {
+        return readCachedBool(cachedHidePhotos, KEY_HIDE_PHOTOS, false, v -> cachedHidePhotos = v);
+    }
+
+    public static boolean hideShop() {
+        return readCachedBool(cachedHideShop, KEY_HIDE_SHOP, false, v -> cachedHideShop = v);
+    }
+
+    public static boolean alwaysSeekbar() {
+        return readCachedBool(cachedAlwaysSeekbar, KEY_ALWAYS_SEEKBAR, true, v -> cachedAlwaysSeekbar = v);
+    }
+
+    public static boolean speedLock() {
+        return readCachedBool(cachedSpeedLock, KEY_SPEED_LOCK, true, v -> cachedSpeedLock = v);
+    }
+
+    public static boolean antiAccidentalLike() {
+        return readCachedBool(cachedAntiDoubleLike, KEY_ANTI_DOUBLE_LIKE, false, v -> cachedAntiDoubleLike = v);
+    }
+
+    public static boolean muteOnLaunch() {
+        return readCachedBool(cachedMuteOnStart, KEY_MUTE_ON_START, false, v -> cachedMuteOnStart = v);
+    }
+
+    public static boolean hidePauseSearch() {
+        return readCachedBool(cachedHidePauseSearch, KEY_HIDE_PAUSE_SEARCH, false, v -> cachedHidePauseSearch = v);
+    }
+
+    public static boolean hideShortClips() {
+        return readCachedBool(cachedHideShortClips, KEY_HIDE_SHORT_CLIPS, false, v -> cachedHideShortClips = v);
+    }
+
+    public static boolean hideReposts() {
+        return readCachedBool(cachedHideReposts, KEY_HIDE_REPOSTS, false, v -> cachedHideReposts = v);
+    }
+
+    public static boolean hideAutoDub() {
+        return readCachedBool(cachedHideAutoDub, KEY_HIDE_AUTO_DUB, false, v -> cachedHideAutoDub = v);
+    }
+
+    public static int focusLimitMinutes() {
+        Integer known = cachedFocusLimitMin;
+        if (known != null) return known.intValue();
+        SharedPreferences sp = prefs();
+        int val = sp == null ? 0 : Math.max(0, sp.getInt(KEY_FOCUS_LIMIT_MIN, 0));
+        cachedFocusLimitMin = Integer.valueOf(val);
+        return val;
+    }
+
+    public static void setFocusLimitMinutes(int minutes) {
+        int val = Math.max(0, minutes);
+        cachedFocusLimitMin = Integer.valueOf(val);
+        SharedPreferences sp = prefs();
+        if (sp != null) sp.edit().putInt(KEY_FOCUS_LIMIT_MIN, val).apply();
+    }
+
+    public static boolean cleanShareLinks() {
+        return readCachedBool(cachedCleanShareLinks, KEY_CLEAN_SHARE_LINKS, true, v -> cachedCleanShareLinks = v);
+    }
+
+    public static boolean copyComments() {
+        return readCachedBool(cachedCopyComments, KEY_COPY_COMMENTS, true, v -> cachedCopyComments = v);
+    }
+
+    public static boolean commentRepost() {
+        return readCachedBool(cachedCommentRepost, KEY_COMMENT_REPOST, true, v -> cachedCommentRepost = v);
+    }
+
+    public static boolean reportAdShare() {
+        return readCachedBool(cachedReportAdShare, KEY_REPORT_AD_SHARE, true, v -> cachedReportAdShare = v);
+    }
+
+    public static boolean googleAuthFallback() {
+        return true;
+    }
+
+    public static void setGoogleAuthFallback(boolean enabled) {
+        // Вход через Google (AppAuth fallback) всегда активен без отключения.
+        setBool(KEY_GOOGLE_AUTH_FALLBACK, true);
+    }
+
+    public static String backendBaseUrl() {
+        return badgeApiUrl();
+    }
+
+    public static String badgeApiUrl() {
+        SharedPreferences sp = prefs();
+        String saved = sp != null ? sp.getString(KEY_BADGE_API_URL, "") : "";
+        String candidate = (saved != null && !saved.trim().isEmpty()) ? saved.trim() : DEFAULT_BADGE_API_URL.trim();
+        while (candidate.endsWith("/")) {
+            candidate = candidate.substring(0, candidate.length() - 1);
+        }
+        if (LEGACY_BADGE_API_URL.equalsIgnoreCase(candidate)) {
+            candidate = DEFAULT_BADGE_API_URL;
+            if (sp != null) {
+                sp.edit().putString(KEY_BADGE_API_URL, candidate).apply();
+            }
+        }
+        return candidate;
+    }
+
+    public static void setBadgeApiUrl(String url) {
+        String clean = url == null ? "" : url.trim();
+        while (clean.endsWith("/")) {
+            clean = clean.substring(0, clean.length() - 1);
+        }
+        SharedPreferences sp = prefs();
+        if (sp != null) {
+            sp.edit().putString(KEY_BADGE_API_URL, clean).apply();
+        }
+    }
+
+    public static int badgeSyncMinutes() {
+        SharedPreferences sp = prefs();
+        int raw = sp != null ? sp.getInt(KEY_BADGE_SYNC_MINUTES, DEFAULT_BADGE_SYNC_MINUTES) : DEFAULT_BADGE_SYNC_MINUTES;
+        return Math.max(5, Math.min(1440, raw));
+    }
+
+    public static boolean badgesEnabled() {
+        return true;
+    }
+
+    public static void setBool(String key, boolean value) {
+        SharedPreferences sp = prefs();
+        if (sp != null) sp.edit().putBoolean(key, value).apply();
+        invalidateFeatureCaches();
+    }
+
+    public static boolean getBool(String key, boolean fallback) {
+        SharedPreferences sp = prefs();
+        return sp == null ? fallback : sp.getBoolean(key, fallback);
+    }
+
+    static void saveSkin(int page, int card, int text, int margin, int radius) {
+        SharedPreferences sp = prefs();
+        if (sp == null) return;
+        sp.edit()
+                .putInt(KEY_SKIN_PAGE, page)
+                .putInt(KEY_SKIN_CARD, card)
+                .putInt(KEY_SKIN_TEXT, text)
+                .putInt(KEY_SKIN_MARGIN, margin)
+                .putInt(KEY_SKIN_RADIUS, radius)
+                .apply();
+    }
+
+    private interface BoolConsumer {
+        void accept(Boolean val);
+    }
+
+    private static boolean readCachedBool(Boolean cached, String key, boolean def, BoolConsumer setter) {
+        if (cached != null) return cached;
+        SharedPreferences sp = prefs();
+        if (sp == null) return def;
+        boolean val = sp.getBoolean(key, def);
+        setter.accept(val);
+        return val;
+    }
+
+    public static void invalidateFeatureCaches() {
+        cachedRegion = null;
+        cachedGoogleAuthFallback = null;
+        cachedUiThemeMode = null;
+        cachedLoadingShapes = null;
+        cachedDisguiseTiktok = null;
+        cachedNoWatermark = null;
+        cachedAlwaysSave = null;
+        cachedHideAds = null;
+        cachedHideShortClips = null;
+        cachedHideReposts = null;
+        cachedHideAutoDub = null;
+        cachedHideLive = null;
+        cachedHideTopLive = null;
+        cachedHidePhotos = null;
+        cachedHideShop = null;
+        cachedAlwaysSeekbar = null;
+        cachedSpeedLock = null;
+        cachedAntiDoubleLike = null;
+        cachedMuteOnStart = null;
+        cachedHidePauseSearch = null;
+        cachedCleanShareLinks = null;
+        cachedCopyComments = null;
+        cachedCommentRepost = null;
+        cachedReportAdShare = null;
+        cachedFocusLimitMin = null;
+    }
+
+    private static Properties loadPropertiesFile(Context context) {
+        File dir = resolveDir(context);
+        if (dir == null) return null;
+        File target = new File(dir, FILE_CONFIG);
+        if (!target.isFile()) return null;
+        Properties props = new Properties();
+        try (InputStreamReader reader = new InputStreamReader(
+                new FileInputStream(target), StandardCharsets.UTF_8)) {
+            props.load(reader);
+            return props;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static File resolveDir(Context context) {
+        try {
+            File ext = context.getExternalFilesDir(null);
+            if (ext != null) return ext;
+        } catch (Throwable ignored) {
+        }
+        try {
+            return context.getFilesDir();
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static boolean parseBool(String raw, boolean fallback) {
+        if (raw == null || raw.trim().isEmpty()) return fallback;
+        String val = raw.trim().toLowerCase(Locale.ROOT);
+        if ("true".equals(val) || "1".equals(val) || "yes".equals(val) || "on".equals(val)) return true;
+        if ("false".equals(val) || "0".equals(val) || "no".equals(val) || "off".equals(val)) return false;
+        return fallback;
+    }
+}

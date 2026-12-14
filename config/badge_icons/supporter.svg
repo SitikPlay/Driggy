@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- Сердечко (supporter) -->
+  <rect x="4" y="4" width="56" height="56" rx="16" fill="#B3261E"/>
+  <path d="M32 49.5S15 38.4 15 26.2C15 20.5 19.4 16 25 16c3.2 0 5.9 1.6 7 4 1.1-2.4 3.8-4 7-4 5.6 0 10 4.5 10 10.2 0 12.2-17 23.3-17 23.3z" fill="#FFFFFF"/>
+</svg>

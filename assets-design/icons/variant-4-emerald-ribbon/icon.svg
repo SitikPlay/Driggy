@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="driggyBg" x1="10%" y1="6%" x2="92%" y2="94%">
+      <stop offset="0%" stop-color="#16CC89"/>
+      <stop offset="100%" stop-color="#046242"/>
+    </linearGradient>
+    <radialGradient id="driggyBloom" cx="30%" cy="24%" r="70%">
+      <stop offset="0%" stop-color="#A7F3D0" stop-opacity="0.15"/>
+      <stop offset="100%" stop-color="#16CC89" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="driggyMint" x1="40%" y1="25%" x2="72%" y2="75%">
+      <stop offset="0%" stop-color="#D8FFEE"/>
+      <stop offset="100%" stop-color="#63ECB8"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="124" fill="url(#driggyBg)"/>
+  <rect width="512" height="512" rx="124" fill="url(#driggyBloom)"/>
+  <path d="M221.7 157.2H252.4A98.8 98.8 0 0 1 252.4 354.8H221.7" fill="none" stroke="url(#driggyMint)" stroke-width="46.1" stroke-linecap="round"/>
+  <rect x="138.2" y="134.1" width="46.1" height="243.7" rx="23" fill="#FFFFFF"/>
+  <path d="M239.6 221.7L294.9 256L239.6 290.3Z" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="14.3" stroke-linejoin="round"/>
+</svg>

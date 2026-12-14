@@ -1,0 +1,12 @@
+name = "driggy-badge-api"
+main = "src/worker.mjs"
+compatibility_date = "2025-01-15"
+
+# Отключаем встроенную телеметрию и логирование запросов, чтобы никогда не сохранять
+# IP-адреса, префиксы запросов и какие-либо данные пользователей.
+[observability]
+enabled = false
+
+# Секреты НЕ хранятся в этом файле! Задайте их через Wrangler Secrets:
+#   npx wrangler secret put DATABASE_URL
+#   npx wrangler secret put ADMIN_SECRET

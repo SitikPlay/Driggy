@@ -1,0 +1,40 @@
+# Секреты и окружение backend / Neon
+.env
+.env.*
+**/.env
+**/.env.*
+.neon/
+**/.neon/
+node_modules/
+**/node_modules/
+
+# Оригинальные и собранные APK-файлы никогда не включаются в репозиторий
+*.apk
+*.apks
+*.apkm
+*.xapk
+*.idsig
+*.jks
+*.keystore
+*.p12
+
+# Рабочие каталоги и артефакты сборки
+work/
+dist/
+downloaded-tiktok*
+
+# Gradle и IDE
+.gradle/
+.idea/
+local.properties
+build/
+**/build/
+captures/
+
+# Вспомогательные артефакты ПК-утилиты
+cli-patcher/tools/
+cli-patcher/work/
+cli-patcher/build/
+cli-patcher/**/__pycache__/
+**/__pycache__/
+*.pyc

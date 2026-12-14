@@ -1,0 +1,1849 @@
+{
+  "format_version": 2,
+  "_source": "ITU-T E.212 & ISO 3166-1 alpha-2 (generated from pbakondy/mcc-mnc-list, MIT License)",
+  "_license": "MIT (pbakondy/mcc-mnc-list); Driggy catalog generated independently",
+  "default_iso": "nl",
+  "count": 230,
+  "regions": [
+    {
+      "iso": "nl",
+      "mcc": "204",
+      "mnc": "16",
+      "mccmnc": "20416",
+      "carrier": "T-Mobile",
+      "name": "Netherlands"
+    },
+    {
+      "iso": "us",
+      "mcc": "310",
+      "mnc": "410",
+      "mccmnc": "310410",
+      "carrier": "AT&T",
+      "name": "United States"
+    },
+    {
+      "iso": "gb",
+      "mcc": "234",
+      "mnc": "15",
+      "mccmnc": "23415",
+      "carrier": "Vodafone UK",
+      "name": "United Kingdom"
+    },
+    {
+      "iso": "de",
+      "mcc": "262",
+      "mnc": "01",
+      "mccmnc": "26201",
+      "carrier": "Telekom",
+      "name": "Germany"
+    },
+    {
+      "iso": "fr",
+      "mcc": "208",
+      "mnc": "01",
+      "mccmnc": "20801",
+      "carrier": "Orange",
+      "name": "France"
+    },
+    {
+      "iso": "es",
+      "mcc": "214",
+      "mnc": "07",
+      "mccmnc": "21407",
+      "carrier": "Movistar",
+      "name": "Spain"
+    },
+    {
+      "iso": "it",
+      "mcc": "222",
+      "mnc": "88",
+      "mccmnc": "22288",
+      "carrier": "WINDTRE",
+      "name": "Italy"
+    },
+    {
+      "iso": "se",
+      "mcc": "240",
+      "mnc": "01",
+      "mccmnc": "24001",
+      "carrier": "Telia",
+      "name": "Sweden"
+    },
+    {
+      "iso": "pl",
+      "mcc": "260",
+      "mnc": "01",
+      "mccmnc": "26001",
+      "carrier": "Plus",
+      "name": "Poland"
+    },
+    {
+      "iso": "ua",
+      "mcc": "255",
+      "mnc": "03",
+      "mccmnc": "25503",
+      "carrier": "Kyivstar",
+      "name": "Ukraine"
+    },
+    {
+      "iso": "kz",
+      "mcc": "401",
+      "mnc": "01",
+      "mccmnc": "40101",
+      "carrier": "Beeline",
+      "name": "Kazakhstan"
+    },
+    {
+      "iso": "ru",
+      "mcc": "250",
+      "mnc": "01",
+      "mccmnc": "25001",
+      "carrier": "MTS",
+      "name": "Russia"
+    },
+    {
+      "iso": "by",
+      "mcc": "257",
+      "mnc": "06",
+      "mccmnc": "25706",
+      "carrier": "beCloud",
+      "name": "Belarus"
+    },
+    {
+      "iso": "tr",
+      "mcc": "286",
+      "mnc": "02",
+      "mccmnc": "28602",
+      "carrier": "Vodafone",
+      "name": "Turkey"
+    },
+    {
+      "iso": "jp",
+      "mcc": "440",
+      "mnc": "20",
+      "mccmnc": "44020",
+      "carrier": "SoftBank",
+      "name": "Japan"
+    },
+    {
+      "iso": "kr",
+      "mcc": "450",
+      "mnc": "05",
+      "mccmnc": "45005",
+      "carrier": "SKTelecom",
+      "name": "South Korea"
+    },
+    {
+      "iso": "in",
+      "mcc": "404",
+      "mnc": "22",
+      "mccmnc": "40422",
+      "carrier": "Vi India",
+      "name": "India"
+    },
+    {
+      "iso": "cn",
+      "mcc": "460",
+      "mnc": "01",
+      "mccmnc": "46001",
+      "carrier": "China Unicom",
+      "name": "China"
+    },
+    {
+      "iso": "br",
+      "mcc": "724",
+      "mnc": "02",
+      "mccmnc": "72402",
+      "carrier": "TIM",
+      "name": "Brazil"
+    },
+    {
+      "iso": "mx",
+      "mcc": "334",
+      "mnc": "050",
+      "mccmnc": "334050",
+      "carrier": "AT&T",
+      "name": "Mexico"
+    },
+    {
+      "iso": "ca",
+      "mcc": "302",
+      "mnc": "720",
+      "mccmnc": "302720",
+      "carrier": "Rogers Wireless",
+      "name": "Canada"
+    },
+    {
+      "iso": "au",
+      "mcc": "505",
+      "mnc": "02",
+      "mccmnc": "50502",
+      "carrier": "Optus",
+      "name": "Australia"
+    },
+    {
+      "iso": "af",
+      "mcc": "412",
+      "mnc": "01",
+      "mccmnc": "41201",
+      "carrier": "AWCC",
+      "name": "Afghanistan"
+    },
+    {
+      "iso": "al",
+      "mcc": "276",
+      "mnc": "01",
+      "mccmnc": "27601",
+      "carrier": "ONE",
+      "name": "Albania"
+    },
+    {
+      "iso": "dz",
+      "mcc": "603",
+      "mnc": "01",
+      "mccmnc": "60301",
+      "carrier": "Mobilis",
+      "name": "Algeria"
+    },
+    {
+      "iso": "as",
+      "mcc": "544",
+      "mnc": "11",
+      "mccmnc": "54411",
+      "carrier": "Bluesky",
+      "name": "American Samoa"
+    },
+    {
+      "iso": "ad",
+      "mcc": "213",
+      "mnc": "03",
+      "mccmnc": "21303",
+      "carrier": "Som",
+      "name": "Andorra"
+    },
+    {
+      "iso": "ao",
+      "mcc": "631",
+      "mnc": "02",
+      "mccmnc": "63102",
+      "carrier": "UNITEL",
+      "name": "Angola"
+    },
+    {
+      "iso": "ai",
+      "mcc": "365",
+      "mnc": "010",
+      "mccmnc": "365010",
+      "carrier": "Digicel",
+      "name": "Anguilla"
+    },
+    {
+      "iso": "ag",
+      "mcc": "344",
+      "mnc": "920",
+      "mccmnc": "344920",
+      "carrier": "FLOW",
+      "name": "Antigua and Barbuda"
+    },
+    {
+      "iso": "ar",
+      "mcc": "722",
+      "mnc": "341",
+      "mccmnc": "722341",
+      "carrier": "Personal",
+      "name": "Argentina"
+    },
+    {
+      "iso": "am",
+      "mcc": "283",
+      "mnc": "10",
+      "mccmnc": "28310",
+      "carrier": "Ucom",
+      "name": "Armenia"
+    },
+    {
+      "iso": "aw",
+      "mcc": "363",
+      "mnc": "01",
+      "mccmnc": "36301",
+      "carrier": "SETAR",
+      "name": "Aruba"
+    },
+    {
+      "iso": "at",
+      "mcc": "232",
+      "mnc": "03",
+      "mccmnc": "23203",
+      "carrier": "Magenta",
+      "name": "Austria"
+    },
+    {
+      "iso": "az",
+      "mcc": "400",
+      "mnc": "02",
+      "mccmnc": "40002",
+      "carrier": "Bakcell",
+      "name": "Azerbaijan"
+    },
+    {
+      "iso": "bs",
+      "mcc": "364",
+      "mnc": "39",
+      "mccmnc": "36439",
+      "carrier": "BTC",
+      "name": "Bahamas"
+    },
+    {
+      "iso": "bh",
+      "mcc": "426",
+      "mnc": "04",
+      "mccmnc": "42604",
+      "carrier": "stc",
+      "name": "Bahrain"
+    },
+    {
+      "iso": "bd",
+      "mcc": "470",
+      "mnc": "03",
+      "mccmnc": "47003",
+      "carrier": "Banglalink",
+      "name": "Bangladesh"
+    },
+    {
+      "iso": "bb",
+      "mcc": "342",
+      "mnc": "750",
+      "mccmnc": "342750",
+      "carrier": "Digicel",
+      "name": "Barbados"
+    },
+    {
+      "iso": "be",
+      "mcc": "206",
+      "mnc": "01",
+      "mccmnc": "20601",
+      "carrier": "Proximus",
+      "name": "Belgium"
+    },
+    {
+      "iso": "bz",
+      "mcc": "702",
+      "mnc": "67",
+      "mccmnc": "70267",
+      "carrier": "DigiCell",
+      "name": "Belize"
+    },
+    {
+      "iso": "bj",
+      "mcc": "616",
+      "mnc": "03",
+      "mccmnc": "61603",
+      "carrier": "MTN",
+      "name": "Benin"
+    },
+    {
+      "iso": "bm",
+      "mcc": "338",
+      "mnc": "050",
+      "mccmnc": "338050",
+      "carrier": "Digicel Bermuda",
+      "name": "Bermuda"
+    },
+    {
+      "iso": "bt",
+      "mcc": "402",
+      "mnc": "11",
+      "mccmnc": "40211",
+      "carrier": "B-Mobile",
+      "name": "Bhutan"
+    },
+    {
+      "iso": "bo",
+      "mcc": "736",
+      "mnc": "03",
+      "mccmnc": "73603",
+      "carrier": "Tigo",
+      "name": "Bolivia"
+    },
+    {
+      "iso": "ba",
+      "mcc": "218",
+      "mnc": "03",
+      "mccmnc": "21803",
+      "carrier": "HT-ERONET",
+      "name": "Bosnia and Herzegovina"
+    },
+    {
+      "iso": "bw",
+      "mcc": "652",
+      "mnc": "02",
+      "mccmnc": "65202",
+      "carrier": "Orange",
+      "name": "Botswana"
+    },
+    {
+      "iso": "vg",
+      "mcc": "348",
+      "mnc": "770",
+      "mccmnc": "348770",
+      "carrier": "Digicel",
+      "name": "British Virgin Islands"
+    },
+    {
+      "iso": "bn",
+      "mcc": "528",
+      "mnc": "11",
+      "mccmnc": "52811",
+      "carrier": "DST",
+      "name": "Brunei"
+    },
+    {
+      "iso": "bg",
+      "mcc": "284",
+      "mnc": "03",
+      "mccmnc": "28403",
+      "carrier": "Vivacom",
+      "name": "Bulgaria"
+    },
+    {
+      "iso": "bf",
+      "mcc": "613",
+      "mnc": "01",
+      "mccmnc": "61301",
+      "carrier": "Telmob",
+      "name": "Burkina Faso"
+    },
+    {
+      "iso": "bi",
+      "mcc": "642",
+      "mnc": "08",
+      "mccmnc": "64208",
+      "carrier": "Lumitel",
+      "name": "Burundi"
+    },
+    {
+      "iso": "kh",
+      "mcc": "456",
+      "mnc": "02",
+      "mccmnc": "45602",
+      "carrier": "Smart",
+      "name": "Cambodia"
+    },
+    {
+      "iso": "cm",
+      "mcc": "624",
+      "mnc": "01",
+      "mccmnc": "62401",
+      "carrier": "MTN Cameroon",
+      "name": "Cameroon"
+    },
+    {
+      "iso": "cv",
+      "mcc": "625",
+      "mnc": "01",
+      "mccmnc": "62501",
+      "carrier": "CVMOVEL",
+      "name": "Cape Verde"
+    },
+    {
+      "iso": "ky",
+      "mcc": "346",
+      "mnc": "140",
+      "mccmnc": "346140",
+      "carrier": "FLOW",
+      "name": "Cayman Islands"
+    },
+    {
+      "iso": "cf",
+      "mcc": "623",
+      "mnc": "03",
+      "mccmnc": "62303",
+      "carrier": "Orange",
+      "name": "Central African Republic"
+    },
+    {
+      "iso": "td",
+      "mcc": "622",
+      "mnc": "01",
+      "mccmnc": "62201",
+      "carrier": "Airtel",
+      "name": "Chad"
+    },
+    {
+      "iso": "cl",
+      "mcc": "730",
+      "mnc": "02",
+      "mccmnc": "73002",
+      "carrier": "Movistar",
+      "name": "Chile"
+    },
+    {
+      "iso": "co",
+      "mcc": "732",
+      "mnc": "123",
+      "mccmnc": "732123",
+      "carrier": "Movistar",
+      "name": "Colombia"
+    },
+    {
+      "iso": "km",
+      "mcc": "654",
+      "mnc": "02",
+      "mccmnc": "65402",
+      "carrier": "TELCO SA",
+      "name": "Comoros"
+    },
+    {
+      "iso": "cg",
+      "mcc": "629",
+      "mnc": "01",
+      "mccmnc": "62901",
+      "carrier": "Airtel",
+      "name": "Congo"
+    },
+    {
+      "iso": "ck",
+      "mcc": "548",
+      "mnc": "01",
+      "mccmnc": "54801",
+      "carrier": "Vodafone",
+      "name": "Cook Islands"
+    },
+    {
+      "iso": "cr",
+      "mcc": "712",
+      "mnc": "04",
+      "mccmnc": "71204",
+      "carrier": "Liberty",
+      "name": "Costa Rica"
+    },
+    {
+      "iso": "ci",
+      "mcc": "612",
+      "mnc": "02",
+      "mccmnc": "61202",
+      "carrier": "Moov",
+      "name": "Cote d'Ivoire"
+    },
+    {
+      "iso": "hr",
+      "mcc": "219",
+      "mnc": "01",
+      "mccmnc": "21901",
+      "carrier": "HT HR",
+      "name": "Croatia"
+    },
+    {
+      "iso": "cu",
+      "mcc": "368",
+      "mnc": "01",
+      "mccmnc": "36801",
+      "carrier": "CUBACEL",
+      "name": "Cuba"
+    },
+    {
+      "iso": "cy",
+      "mcc": "280",
+      "mnc": "01",
+      "mccmnc": "28001",
+      "carrier": "Cytamobile-Vodafone",
+      "name": "Cyprus"
+    },
+    {
+      "iso": "cz",
+      "mcc": "230",
+      "mnc": "03",
+      "mccmnc": "23003",
+      "carrier": "Vodafone",
+      "name": "Czech Republic"
+    },
+    {
+      "iso": "dk",
+      "mcc": "238",
+      "mnc": "06",
+      "mccmnc": "23806",
+      "carrier": "3",
+      "name": "Denmark"
+    },
+    {
+      "iso": "dj",
+      "mcc": "638",
+      "mnc": "01",
+      "mccmnc": "63801",
+      "carrier": "Evatis",
+      "name": "Djibouti"
+    },
+    {
+      "iso": "dm",
+      "mcc": "366",
+      "mnc": "020",
+      "mccmnc": "366020",
+      "carrier": "Digicel",
+      "name": "Dominica"
+    },
+    {
+      "iso": "do",
+      "mcc": "370",
+      "mnc": "01",
+      "mccmnc": "37001",
+      "carrier": "Altice",
+      "name": "Dominican Republic"
+    },
+    {
+      "iso": "cd",
+      "mcc": "630",
+      "mnc": "01",
+      "mccmnc": "63001",
+      "carrier": "Vodacom",
+      "name": "DR Congo"
+    },
+    {
+      "iso": "tl",
+      "mcc": "514",
+      "mnc": "03",
+      "mccmnc": "51403",
+      "carrier": "Telemor",
+      "name": "East Timor"
+    },
+    {
+      "iso": "ec",
+      "mcc": "740",
+      "mnc": "01",
+      "mccmnc": "74001",
+      "carrier": "Claro",
+      "name": "Ecuador"
+    },
+    {
+      "iso": "eg",
+      "mcc": "602",
+      "mnc": "01",
+      "mccmnc": "60201",
+      "carrier": "Orange",
+      "name": "Egypt"
+    },
+    {
+      "iso": "sv",
+      "mcc": "706",
+      "mnc": "04",
+      "mccmnc": "70604",
+      "carrier": "Movistar",
+      "name": "El Salvador"
+    },
+    {
+      "iso": "gq",
+      "mcc": "627",
+      "mnc": "03",
+      "mccmnc": "62703",
+      "carrier": "Muni",
+      "name": "Equatorial Guinea"
+    },
+    {
+      "iso": "er",
+      "mcc": "657",
+      "mnc": "01",
+      "mccmnc": "65701",
+      "carrier": "Eritel",
+      "name": "Eritrea"
+    },
+    {
+      "iso": "ee",
+      "mcc": "248",
+      "mnc": "02",
+      "mccmnc": "24802",
+      "carrier": "Elisa",
+      "name": "Estonia"
+    },
+    {
+      "iso": "sz",
+      "mcc": "653",
+      "mnc": "10",
+      "mccmnc": "65310",
+      "carrier": "MTN Eswatini",
+      "name": "Eswatini"
+    },
+    {
+      "iso": "et",
+      "mcc": "636",
+      "mnc": "01",
+      "mccmnc": "63601",
+      "carrier": "MTN",
+      "name": "Ethiopia"
+    },
+    {
+      "iso": "fk",
+      "mcc": "750",
+      "mnc": "001",
+      "mccmnc": "750001",
+      "carrier": "Sure",
+      "name": "Falkland Islands"
+    },
+    {
+      "iso": "fo",
+      "mcc": "288",
+      "mnc": "01",
+      "mccmnc": "28801",
+      "carrier": "Føroya Tele",
+      "name": "Faroe Islands"
+    },
+    {
+      "iso": "fm",
+      "mcc": "550",
+      "mnc": "01",
+      "mccmnc": "55001",
+      "carrier": "FSMTC",
+      "name": "Federated States of Micronesia"
+    },
+    {
+      "iso": "fj",
+      "mcc": "542",
+      "mnc": "02",
+      "mccmnc": "54202",
+      "carrier": "Digicel",
+      "name": "Fiji"
+    },
+    {
+      "iso": "fi",
+      "mcc": "244",
+      "mnc": "05",
+      "mccmnc": "24405",
+      "carrier": "Elisa",
+      "name": "Finland"
+    },
+    {
+      "iso": "bq",
+      "mcc": "362",
+      "mnc": "91",
+      "mccmnc": "36291",
+      "carrier": "FLOW",
+      "name": "Former Netherlands Antilles"
+    },
+    {
+      "iso": "bl",
+      "mcc": "340",
+      "mnc": "01",
+      "mccmnc": "34001",
+      "carrier": "Orange",
+      "name": "French Antilles"
+    },
+    {
+      "iso": "yt",
+      "mcc": "647",
+      "mnc": "02",
+      "mccmnc": "64702",
+      "carrier": "Only",
+      "name": "French Departments and Territories in the Indian Ocean"
+    },
+    {
+      "iso": "gf",
+      "mcc": "340",
+      "mnc": "01",
+      "mccmnc": "34001",
+      "carrier": "Orange",
+      "name": "French Guiana"
+    },
+    {
+      "iso": "pf",
+      "mcc": "547",
+      "mnc": "15",
+      "mccmnc": "54715",
+      "carrier": "Vodafone",
+      "name": "French Polynesia"
+    },
+    {
+      "iso": "ga",
+      "mcc": "628",
+      "mnc": "01",
+      "mccmnc": "62801",
+      "carrier": "Libertis",
+      "name": "Gabon"
+    },
+    {
+      "iso": "gm",
+      "mcc": "607",
+      "mnc": "02",
+      "mccmnc": "60702",
+      "carrier": "Africell",
+      "name": "Gambia"
+    },
+    {
+      "iso": "ge",
+      "mcc": "282",
+      "mnc": "02",
+      "mccmnc": "28202",
+      "carrier": "Magti",
+      "name": "Georgia"
+    },
+    {
+      "iso": "gh",
+      "mcc": "620",
+      "mnc": "01",
+      "mccmnc": "62001",
+      "carrier": "MTN",
+      "name": "Ghana"
+    },
+    {
+      "iso": "gi",
+      "mcc": "266",
+      "mnc": "01",
+      "mccmnc": "26601",
+      "carrier": "GibTel",
+      "name": "Gibraltar"
+    },
+    {
+      "iso": "gr",
+      "mcc": "202",
+      "mnc": "05",
+      "mccmnc": "20205",
+      "carrier": "Vodafone",
+      "name": "Greece"
+    },
+    {
+      "iso": "gl",
+      "mcc": "290",
+      "mnc": "01",
+      "mccmnc": "29001",
+      "carrier": "tusass",
+      "name": "Greenland"
+    },
+    {
+      "iso": "gd",
+      "mcc": "352",
+      "mnc": "030",
+      "mccmnc": "352030",
+      "carrier": "Digicel",
+      "name": "Grenada"
+    },
+    {
+      "iso": "gu",
+      "mcc": "310",
+      "mnc": "140",
+      "mccmnc": "310140",
+      "carrier": "GTA Wireless",
+      "name": "Guam"
+    },
+    {
+      "iso": "gt",
+      "mcc": "704",
+      "mnc": "01",
+      "mccmnc": "70401",
+      "carrier": "Claro",
+      "name": "Guatemala"
+    },
+    {
+      "iso": "gg",
+      "mcc": "234",
+      "mnc": "55",
+      "mccmnc": "23455",
+      "carrier": "Sure Mobile",
+      "name": "Guernsey"
+    },
+    {
+      "iso": "gn",
+      "mcc": "611",
+      "mnc": "01",
+      "mccmnc": "61101",
+      "carrier": "Orange",
+      "name": "Guinea"
+    },
+    {
+      "iso": "gw",
+      "mcc": "632",
+      "mnc": "03",
+      "mccmnc": "63203",
+      "carrier": "Orange",
+      "name": "Guinea-Bissau"
+    },
+    {
+      "iso": "gy",
+      "mcc": "738",
+      "mnc": "01",
+      "mccmnc": "73801",
+      "carrier": "Digicel",
+      "name": "Guyana"
+    },
+    {
+      "iso": "ht",
+      "mcc": "372",
+      "mnc": "03",
+      "mccmnc": "37203",
+      "carrier": "Natcom",
+      "name": "Haiti"
+    },
+    {
+      "iso": "hn",
+      "mcc": "708",
+      "mnc": "002",
+      "mccmnc": "708002",
+      "carrier": "Tigo",
+      "name": "Honduras"
+    },
+    {
+      "iso": "hk",
+      "mcc": "454",
+      "mnc": "12",
+      "mccmnc": "45412",
+      "carrier": "CMCC HK",
+      "name": "Hong Kong"
+    },
+    {
+      "iso": "hu",
+      "mcc": "216",
+      "mnc": "30",
+      "mccmnc": "21630",
+      "carrier": "Telekom",
+      "name": "Hungary"
+    },
+    {
+      "iso": "is",
+      "mcc": "274",
+      "mnc": "01",
+      "mccmnc": "27401",
+      "carrier": "Síminn",
+      "name": "Iceland"
+    },
+    {
+      "iso": "id",
+      "mcc": "510",
+      "mnc": "10",
+      "mccmnc": "51010",
+      "carrier": "Telkomsel",
+      "name": "Indonesia"
+    },
+    {
+      "iso": "ir",
+      "mcc": "432",
+      "mnc": "35",
+      "mccmnc": "43235",
+      "carrier": "MTN Irancell",
+      "name": "Iran"
+    },
+    {
+      "iso": "iq",
+      "mcc": "418",
+      "mnc": "20",
+      "mccmnc": "41820",
+      "carrier": "Zain",
+      "name": "Iraq"
+    },
+    {
+      "iso": "ie",
+      "mcc": "272",
+      "mnc": "03",
+      "mccmnc": "27203",
+      "carrier": "Eir",
+      "name": "Ireland"
+    },
+    {
+      "iso": "im",
+      "mcc": "234",
+      "mnc": "36",
+      "mccmnc": "23436",
+      "carrier": "Sure Mobile",
+      "name": "Isle of Man"
+    },
+    {
+      "iso": "il",
+      "mcc": "425",
+      "mnc": "01",
+      "mccmnc": "42501",
+      "carrier": "Partner",
+      "name": "Israel"
+    },
+    {
+      "iso": "jm",
+      "mcc": "338",
+      "mnc": "180",
+      "mccmnc": "338180",
+      "carrier": "FLOW",
+      "name": "Jamaica"
+    },
+    {
+      "iso": "je",
+      "mcc": "234",
+      "mnc": "50",
+      "mccmnc": "23450",
+      "carrier": "JT",
+      "name": "Jersey"
+    },
+    {
+      "iso": "jo",
+      "mcc": "416",
+      "mnc": "77",
+      "mccmnc": "41677",
+      "carrier": "Orange",
+      "name": "Jordan"
+    },
+    {
+      "iso": "ke",
+      "mcc": "639",
+      "mnc": "02",
+      "mccmnc": "63902",
+      "carrier": "Safaricom",
+      "name": "Kenya"
+    },
+    {
+      "iso": "ki",
+      "mcc": "545",
+      "mnc": "01",
+      "mccmnc": "54501",
+      "carrier": "Kiribati - ATH",
+      "name": "Kiribati"
+    },
+    {
+      "iso": "xk",
+      "mcc": "221",
+      "mnc": "01",
+      "mccmnc": "22101",
+      "carrier": "Vala",
+      "name": "Kosovo"
+    },
+    {
+      "iso": "kw",
+      "mcc": "419",
+      "mnc": "03",
+      "mccmnc": "41903",
+      "carrier": "Ooredoo",
+      "name": "Kuwait"
+    },
+    {
+      "iso": "kg",
+      "mcc": "437",
+      "mnc": "05",
+      "mccmnc": "43705",
+      "carrier": "MegaCom",
+      "name": "Kyrgyzstan"
+    },
+    {
+      "iso": "la",
+      "mcc": "457",
+      "mnc": "01",
+      "mccmnc": "45701",
+      "carrier": "LaoTel",
+      "name": "Laos"
+    },
+    {
+      "iso": "lv",
+      "mcc": "247",
+      "mnc": "01",
+      "mccmnc": "24701",
+      "carrier": "LMT",
+      "name": "Latvia"
+    },
+    {
+      "iso": "lb",
+      "mcc": "415",
+      "mnc": "01",
+      "mccmnc": "41501",
+      "carrier": "Alfa",
+      "name": "Lebanon"
+    },
+    {
+      "iso": "ls",
+      "mcc": "651",
+      "mnc": "01",
+      "mccmnc": "65101",
+      "carrier": "Vodacom",
+      "name": "Lesotho"
+    },
+    {
+      "iso": "lr",
+      "mcc": "618",
+      "mnc": "07",
+      "mccmnc": "61807",
+      "carrier": "Orange LBR",
+      "name": "Liberia"
+    },
+    {
+      "iso": "ly",
+      "mcc": "606",
+      "mnc": "01",
+      "mccmnc": "60601",
+      "carrier": "Madar",
+      "name": "Libya"
+    },
+    {
+      "iso": "li",
+      "mcc": "295",
+      "mnc": "01",
+      "mccmnc": "29501",
+      "carrier": "Swisscom",
+      "name": "Liechtenstein"
+    },
+    {
+      "iso": "lt",
+      "mcc": "246",
+      "mnc": "03",
+      "mccmnc": "24603",
+      "carrier": "Tele2",
+      "name": "Lithuania"
+    },
+    {
+      "iso": "lu",
+      "mcc": "270",
+      "mnc": "77",
+      "mccmnc": "27077",
+      "carrier": "Tango",
+      "name": "Luxembourg"
+    },
+    {
+      "iso": "mo",
+      "mcc": "455",
+      "mnc": "05",
+      "mccmnc": "45505",
+      "carrier": "3",
+      "name": "Macau"
+    },
+    {
+      "iso": "mg",
+      "mcc": "646",
+      "mnc": "01",
+      "mccmnc": "64601",
+      "carrier": "Airtel",
+      "name": "Madagascar"
+    },
+    {
+      "iso": "mw",
+      "mcc": "650",
+      "mnc": "01",
+      "mccmnc": "65001",
+      "carrier": "TNM",
+      "name": "Malawi"
+    },
+    {
+      "iso": "my",
+      "mcc": "502",
+      "mnc": "153",
+      "mccmnc": "502153",
+      "carrier": "unifi",
+      "name": "Malaysia"
+    },
+    {
+      "iso": "mv",
+      "mcc": "472",
+      "mnc": "01",
+      "mccmnc": "47201",
+      "carrier": "Dhiraagu",
+      "name": "Maldives"
+    },
+    {
+      "iso": "ml",
+      "mcc": "610",
+      "mnc": "01",
+      "mccmnc": "61001",
+      "carrier": "Malitel",
+      "name": "Mali"
+    },
+    {
+      "iso": "mt",
+      "mcc": "278",
+      "mnc": "77",
+      "mccmnc": "27877",
+      "carrier": "Melita",
+      "name": "Malta"
+    },
+    {
+      "iso": "mh",
+      "mcc": "551",
+      "mnc": "01",
+      "mccmnc": "55101",
+      "carrier": "Marshall Islands National Telecommunications Authority",
+      "name": "Marshall Islands"
+    },
+    {
+      "iso": "mr",
+      "mcc": "609",
+      "mnc": "02",
+      "mccmnc": "60902",
+      "carrier": "Chinguitel",
+      "name": "Mauritania"
+    },
+    {
+      "iso": "mu",
+      "mcc": "617",
+      "mnc": "01",
+      "mccmnc": "61701",
+      "carrier": "my.t",
+      "name": "Mauritius"
+    },
+    {
+      "iso": "md",
+      "mcc": "259",
+      "mnc": "01",
+      "mccmnc": "25901",
+      "carrier": "Orange",
+      "name": "Moldova"
+    },
+    {
+      "iso": "mc",
+      "mcc": "212",
+      "mnc": "10",
+      "mccmnc": "21210",
+      "carrier": "Office des Telephones",
+      "name": "Monaco"
+    },
+    {
+      "iso": "mn",
+      "mcc": "428",
+      "mnc": "88",
+      "mccmnc": "42888",
+      "carrier": "Unitel",
+      "name": "Mongolia"
+    },
+    {
+      "iso": "me",
+      "mcc": "297",
+      "mnc": "02",
+      "mccmnc": "29702",
+      "carrier": "telekom.me",
+      "name": "Montenegro"
+    },
+    {
+      "iso": "ms",
+      "mcc": "338",
+      "mnc": "05",
+      "mccmnc": "33805",
+      "carrier": "Digicel",
+      "name": "Montserrat"
+    },
+    {
+      "iso": "ma",
+      "mcc": "604",
+      "mnc": "05",
+      "mccmnc": "60405",
+      "carrier": "INWI",
+      "name": "Morocco"
+    },
+    {
+      "iso": "mz",
+      "mcc": "643",
+      "mnc": "04",
+      "mccmnc": "64304",
+      "carrier": "Vodacom",
+      "name": "Mozambique"
+    },
+    {
+      "iso": "mm",
+      "mcc": "414",
+      "mnc": "09",
+      "mccmnc": "41409",
+      "carrier": "Mytel",
+      "name": "Myanmar"
+    },
+    {
+      "iso": "na",
+      "mcc": "649",
+      "mnc": "03",
+      "mccmnc": "64903",
+      "carrier": "TN Mobile",
+      "name": "Namibia"
+    },
+    {
+      "iso": "nr",
+      "mcc": "536",
+      "mnc": "02",
+      "mccmnc": "53602",
+      "carrier": "Digicel",
+      "name": "Nauru"
+    },
+    {
+      "iso": "np",
+      "mcc": "429",
+      "mnc": "04",
+      "mccmnc": "42904",
+      "carrier": "SmartCell",
+      "name": "Nepal"
+    },
+    {
+      "iso": "nc",
+      "mcc": "546",
+      "mnc": "01",
+      "mccmnc": "54601",
+      "carrier": "Mobilis",
+      "name": "New Caledonia"
+    },
+    {
+      "iso": "nz",
+      "mcc": "530",
+      "mnc": "05",
+      "mccmnc": "53005",
+      "carrier": "Spark",
+      "name": "New Zealand"
+    },
+    {
+      "iso": "ni",
+      "mcc": "710",
+      "mnc": "300",
+      "mccmnc": "710300",
+      "carrier": "Tigo",
+      "name": "Nicaragua"
+    },
+    {
+      "iso": "ne",
+      "mcc": "614",
+      "mnc": "02",
+      "mccmnc": "61402",
+      "carrier": "Airtel",
+      "name": "Niger"
+    },
+    {
+      "iso": "ng",
+      "mcc": "621",
+      "mnc": "30",
+      "mccmnc": "62130",
+      "carrier": "MTN",
+      "name": "Nigeria"
+    },
+    {
+      "iso": "nu",
+      "mcc": "555",
+      "mnc": "01",
+      "mccmnc": "55501",
+      "carrier": "Telecom Niue",
+      "name": "Niue"
+    },
+    {
+      "iso": "nf",
+      "mcc": "505",
+      "mnc": "10",
+      "mccmnc": "50510",
+      "carrier": "Norfolk Telecom",
+      "name": "Norfolk Island"
+    },
+    {
+      "iso": "kp",
+      "mcc": "467",
+      "mnc": "05",
+      "mccmnc": "46705",
+      "carrier": "Koryolink",
+      "name": "North Korea"
+    },
+    {
+      "iso": "mk",
+      "mcc": "294",
+      "mnc": "03",
+      "mccmnc": "29403",
+      "carrier": "A1 MK",
+      "name": "North Macedonia"
+    },
+    {
+      "iso": "mp",
+      "mcc": "310",
+      "mnc": "110",
+      "mccmnc": "310110",
+      "carrier": "IT&E Wireless",
+      "name": "Northern Mariana Islands"
+    },
+    {
+      "iso": "no",
+      "mcc": "242",
+      "mnc": "02",
+      "mccmnc": "24202",
+      "carrier": "Telia",
+      "name": "Norway"
+    },
+    {
+      "iso": "om",
+      "mcc": "422",
+      "mnc": "03",
+      "mccmnc": "42203",
+      "carrier": "Ooredoo",
+      "name": "Oman"
+    },
+    {
+      "iso": "pk",
+      "mcc": "410",
+      "mnc": "01",
+      "mccmnc": "41001",
+      "carrier": "Jazz",
+      "name": "Pakistan"
+    },
+    {
+      "iso": "pw",
+      "mcc": "552",
+      "mnc": "01",
+      "mccmnc": "55201",
+      "carrier": "PNCC",
+      "name": "Palau"
+    },
+    {
+      "iso": "ps",
+      "mcc": "425",
+      "mnc": "06",
+      "mccmnc": "42506",
+      "carrier": "Ooredoo",
+      "name": "Palestine"
+    },
+    {
+      "iso": "pa",
+      "mcc": "714",
+      "mnc": "02",
+      "mccmnc": "71402",
+      "carrier": "Tigo",
+      "name": "Panama"
+    },
+    {
+      "iso": "pg",
+      "mcc": "537",
+      "mnc": "03",
+      "mccmnc": "53703",
+      "carrier": "Digicel",
+      "name": "Papua New Guinea"
+    },
+    {
+      "iso": "py",
+      "mcc": "744",
+      "mnc": "05",
+      "mccmnc": "74405",
+      "carrier": "Personal",
+      "name": "Paraguay"
+    },
+    {
+      "iso": "pe",
+      "mcc": "716",
+      "mnc": "06",
+      "mccmnc": "71606",
+      "carrier": "Movistar",
+      "name": "Peru"
+    },
+    {
+      "iso": "ph",
+      "mcc": "515",
+      "mnc": "03",
+      "mccmnc": "51503",
+      "carrier": "SMART",
+      "name": "Philippines"
+    },
+    {
+      "iso": "pt",
+      "mcc": "268",
+      "mnc": "06",
+      "mccmnc": "26806",
+      "carrier": "MEO",
+      "name": "Portugal"
+    },
+    {
+      "iso": "pr",
+      "mcc": "310",
+      "mnc": "260",
+      "mccmnc": "310260",
+      "carrier": "T-Mobile",
+      "name": "Puerto Rico"
+    },
+    {
+      "iso": "qa",
+      "mcc": "427",
+      "mnc": "01",
+      "mccmnc": "42701",
+      "carrier": "Ooredoo",
+      "name": "Qatar"
+    },
+    {
+      "iso": "ro",
+      "mcc": "226",
+      "mnc": "01",
+      "mccmnc": "22601",
+      "carrier": "Vodafone",
+      "name": "Romania"
+    },
+    {
+      "iso": "rw",
+      "mcc": "635",
+      "mnc": "17",
+      "mccmnc": "63517",
+      "carrier": "Olleh",
+      "name": "Rwanda"
+    },
+    {
+      "iso": "sh",
+      "mcc": "658",
+      "mnc": "01",
+      "mccmnc": "65801",
+      "carrier": "Sure",
+      "name": "Saint Helena, Ascension and Tristan da Cunha"
+    },
+    {
+      "iso": "kn",
+      "mcc": "356",
+      "mnc": "050",
+      "mccmnc": "356050",
+      "carrier": "Digicel",
+      "name": "Saint Kitts and Nevis"
+    },
+    {
+      "iso": "lc",
+      "mcc": "338",
+      "mnc": "05",
+      "mccmnc": "33805",
+      "carrier": "Digicel",
+      "name": "Saint Lucia"
+    },
+    {
+      "iso": "pm",
+      "mcc": "308",
+      "mnc": "02",
+      "mccmnc": "30802",
+      "carrier": "GLOBALTEL",
+      "name": "Saint Pierre and Miquelon"
+    },
+    {
+      "iso": "vc",
+      "mcc": "360",
+      "mnc": "050",
+      "mccmnc": "360050",
+      "carrier": "Digicel",
+      "name": "Saint Vincent and the Grenadines"
+    },
+    {
+      "iso": "ws",
+      "mcc": "549",
+      "mnc": "01",
+      "mccmnc": "54901",
+      "carrier": "Digicel",
+      "name": "Samoa"
+    },
+    {
+      "iso": "sm",
+      "mcc": "292",
+      "mnc": "01",
+      "mccmnc": "29201",
+      "carrier": "PRIMA",
+      "name": "San Marino"
+    },
+    {
+      "iso": "sa",
+      "mcc": "420",
+      "mnc": "04",
+      "mccmnc": "42004",
+      "carrier": "Zain SA",
+      "name": "Saudi Arabia"
+    },
+    {
+      "iso": "sn",
+      "mcc": "608",
+      "mnc": "02",
+      "mccmnc": "60802",
+      "carrier": "Free",
+      "name": "Senegal"
+    },
+    {
+      "iso": "rs",
+      "mcc": "220",
+      "mnc": "01",
+      "mccmnc": "22001",
+      "carrier": "Yettel",
+      "name": "Serbia"
+    },
+    {
+      "iso": "sc",
+      "mcc": "633",
+      "mnc": "10",
+      "mccmnc": "63310",
+      "carrier": "Airtel",
+      "name": "Seychelles"
+    },
+    {
+      "iso": "sl",
+      "mcc": "619",
+      "mnc": "01",
+      "mccmnc": "61901",
+      "carrier": "Orange",
+      "name": "Sierra Leone"
+    },
+    {
+      "iso": "sg",
+      "mcc": "525",
+      "mnc": "05",
+      "mccmnc": "52505",
+      "carrier": "StarHub",
+      "name": "Singapore"
+    },
+    {
+      "iso": "sk",
+      "mcc": "231",
+      "mnc": "02",
+      "mccmnc": "23102",
+      "carrier": "Telekom",
+      "name": "Slovakia"
+    },
+    {
+      "iso": "si",
+      "mcc": "293",
+      "mnc": "40",
+      "mccmnc": "29340",
+      "carrier": "A1 SI",
+      "name": "Slovenia"
+    },
+    {
+      "iso": "sb",
+      "mcc": "540",
+      "mnc": "01",
+      "mccmnc": "54001",
+      "carrier": "BREEZE",
+      "name": "Solomon Islands"
+    },
+    {
+      "iso": "so",
+      "mcc": "637",
+      "mnc": "20",
+      "mccmnc": "63720",
+      "carrier": "SOMNET",
+      "name": "Somalia"
+    },
+    {
+      "iso": "za",
+      "mcc": "655",
+      "mnc": "10",
+      "mccmnc": "65510",
+      "carrier": "MTN",
+      "name": "South Africa"
+    },
+    {
+      "iso": "ss",
+      "mcc": "659",
+      "mnc": "06",
+      "mccmnc": "65906",
+      "carrier": "Zain",
+      "name": "South Sudan"
+    },
+    {
+      "iso": "lk",
+      "mcc": "413",
+      "mnc": "01",
+      "mccmnc": "41301",
+      "carrier": "SLTMobitel",
+      "name": "Sri Lanka"
+    },
+    {
+      "iso": "sd",
+      "mcc": "634",
+      "mnc": "07",
+      "mccmnc": "63407",
+      "carrier": "Sudani One",
+      "name": "Sudan"
+    },
+    {
+      "iso": "sr",
+      "mcc": "746",
+      "mnc": "02",
+      "mccmnc": "74602",
+      "carrier": "Telesur",
+      "name": "Suriname"
+    },
+    {
+      "iso": "ch",
+      "mcc": "228",
+      "mnc": "01",
+      "mccmnc": "22801",
+      "carrier": "Swisscom",
+      "name": "Switzerland"
+    },
+    {
+      "iso": "sy",
+      "mcc": "417",
+      "mnc": "01",
+      "mccmnc": "41701",
+      "carrier": "Syriatel",
+      "name": "Syria"
+    },
+    {
+      "iso": "st",
+      "mcc": "626",
+      "mnc": "01",
+      "mccmnc": "62601",
+      "carrier": "CSTmovel",
+      "name": "São Tomé and Príncipe"
+    },
+    {
+      "iso": "tw",
+      "mcc": "466",
+      "mnc": "01",
+      "mccmnc": "46601",
+      "carrier": "FarEasTone",
+      "name": "Taiwan"
+    },
+    {
+      "iso": "tj",
+      "mcc": "436",
+      "mnc": "04",
+      "mccmnc": "43604",
+      "carrier": "Babilon-M",
+      "name": "Tajikistan"
+    },
+    {
+      "iso": "tz",
+      "mcc": "640",
+      "mnc": "02",
+      "mccmnc": "64002",
+      "carrier": "tiGO",
+      "name": "Tanzania"
+    },
+    {
+      "iso": "th",
+      "mcc": "520",
+      "mnc": "03",
+      "mccmnc": "52003",
+      "carrier": "AIS",
+      "name": "Thailand"
+    },
+    {
+      "iso": "tg",
+      "mcc": "615",
+      "mnc": "01",
+      "mccmnc": "61501",
+      "carrier": "Togo Cell",
+      "name": "Togo"
+    },
+    {
+      "iso": "tk",
+      "mcc": "554",
+      "mnc": "01",
+      "mccmnc": "55401",
+      "carrier": "Teletok",
+      "name": "Tokelau"
+    },
+    {
+      "iso": "to",
+      "mcc": "539",
+      "mnc": "88",
+      "mccmnc": "53988",
+      "carrier": "Digicel",
+      "name": "Tonga"
+    },
+    {
+      "iso": "tt",
+      "mcc": "374",
+      "mnc": "12",
+      "mccmnc": "37412",
+      "carrier": "bmobile",
+      "name": "Trinidad and Tobago"
+    },
+    {
+      "iso": "tn",
+      "mcc": "605",
+      "mnc": "03",
+      "mccmnc": "60503",
+      "carrier": "Ooredoo",
+      "name": "Tunisia"
+    },
+    {
+      "iso": "tm",
+      "mcc": "438",
+      "mnc": "02",
+      "mccmnc": "43802",
+      "carrier": "TM-Cell",
+      "name": "Turkmenistan"
+    },
+    {
+      "iso": "tc",
+      "mcc": "338",
+      "mnc": "050",
+      "mccmnc": "338050",
+      "carrier": "Digicel",
+      "name": "Turks and Caicos Islands"
+    },
+    {
+      "iso": "tv",
+      "mcc": "553",
+      "mnc": "01",
+      "mccmnc": "55301",
+      "carrier": "TTC",
+      "name": "Tuvalu"
+    },
+    {
+      "iso": "ug",
+      "mcc": "641",
+      "mnc": "10",
+      "mccmnc": "64110",
+      "carrier": "MTN",
+      "name": "Uganda"
+    },
+    {
+      "iso": "ae",
+      "mcc": "424",
+      "mnc": "03",
+      "mccmnc": "42403",
+      "carrier": "du",
+      "name": "United Arab Emirates"
+    },
+    {
+      "iso": "vi",
+      "mcc": "310",
+      "mnc": "260",
+      "mccmnc": "310260",
+      "carrier": "T-Mobile",
+      "name": "United States Virgin Islands"
+    },
+    {
+      "iso": "uy",
+      "mcc": "748",
+      "mnc": "01",
+      "mccmnc": "74801",
+      "carrier": "Antel",
+      "name": "Uruguay"
+    },
+    {
+      "iso": "uz",
+      "mcc": "434",
+      "mnc": "05",
+      "mccmnc": "43405",
+      "carrier": "Ucell",
+      "name": "Uzbekistan"
+    },
+    {
+      "iso": "vu",
+      "mcc": "541",
+      "mnc": "05",
+      "mccmnc": "54105",
+      "carrier": "Digicel",
+      "name": "Vanuatu"
+    },
+    {
+      "iso": "ve",
+      "mcc": "734",
+      "mnc": "04",
+      "mccmnc": "73404",
+      "carrier": "Movistar",
+      "name": "Venezuela"
+    },
+    {
+      "iso": "vn",
+      "mcc": "452",
+      "mnc": "02",
+      "mccmnc": "45202",
+      "carrier": "Vinaphone",
+      "name": "Vietnam"
+    },
+    {
+      "iso": "wf",
+      "mcc": "543",
+      "mnc": "01",
+      "mccmnc": "54301",
+      "carrier": "Manuia",
+      "name": "Wallis and Futuna"
+    },
+    {
+      "iso": "ye",
+      "mcc": "421",
+      "mnc": "02",
+      "mccmnc": "42102",
+      "carrier": "YOU",
+      "name": "Yemen"
+    },
+    {
+      "iso": "zm",
+      "mcc": "645",
+      "mnc": "01",
+      "mccmnc": "64501",
+      "carrier": "Airtel",
+      "name": "Zambia"
+    },
+    {
+      "iso": "zw",
+      "mcc": "648",
+      "mnc": "04",
+      "mccmnc": "64804",
+      "carrier": "Econet",
+      "name": "Zimbabwe"
+    }
+  ]
+}

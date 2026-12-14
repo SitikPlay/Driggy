@@ -1,0 +1,899 @@
+package dev.driggy.patches
+
+import com.android.apksig.ApkVerifier
+import com.android.tools.smali.dexlib2.Opcode
+import com.android.tools.smali.dexlib2.Opcodes
+import com.android.tools.smali.dexlib2.iface.instruction.Instruction
+import com.android.tools.smali.dexlib2.iface.instruction.NarrowLiteralInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.formats.Instruction21t
+import com.android.tools.smali.dexlib2.iface.reference.MethodReference
+import com.android.tools.smali.smali.Smali
+import com.android.tools.smali.smali.SmaliOptions
+import dev.driggy.core.AxmlEditor
+import dev.driggy.core.DexEntry
+import dev.driggy.core.DriggyPatchEngine
+import dev.driggy.core.PatchExecutionContext
+import dev.driggy.core.PatchOutcome
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
+
+class PatchesSmokeTest {
+
+    private fun assembleSmaliToDexBytes(vararg smaliFiles: Pair<String, String>): ByteArray {
+        val dir = java.nio.file.Files.createTempDirectory("smali-test").toFile()
+        val dexOut = File.createTempFile("out", ".dex")
+        try {
+            smaliFiles.forEach { (name, body) ->
+                File(dir, name).writeText(body, Charsets.UTF_8)
+            }
+            val opts = SmaliOptions().apply {
+                apiLevel = 23
+                outputDexFile = dexOut.absolutePath
+            }
+            assertTrue("Smali assembly failed", Smali.assemble(opts, dir.absolutePath))
+            return dexOut.readBytes()
+        } finally {
+            dir.deleteRecursively()
+            dexOut.delete()
+        }
+    }
+
+    @Test
+    fun `spoof region and google auth patches rewrite synthetic dex cleanly`() {
+        val regionUserSmali = """
+            .class public final Lcom/example/RegionReader;
+            .super Ljava/lang/Object;
+
+            .method public read(Landroid/telephony/TelephonyManager;Landroid/telephony/SubscriptionInfo;Ljava/util/Locale;)Ljava/lang/String;
+                .registers 6
+                invoke-virtual {p1}, Landroid/telephony/TelephonyManager;->getSimCountryIso()Ljava/lang/String;
+                move-result-object v0
+                invoke-virtual {p1}, Landroid/telephony/TelephonyManager;->getNetworkCountryIso()Ljava/lang/String;
+                move-result-object v1
+                invoke-static {}, Landroid/telephony/SubscriptionManager;->getDefaultDataSubscriptionId()I
+                invoke-virtual {p2}, Landroid/telephony/SubscriptionInfo;->getCountryIso()Ljava/lang/String;
+                move-result-object v0
+                const-string v0, "gsm.sim.operator.iso-country"
+                invoke-static {v0}, Landroid/os/SystemProperties;->get(Ljava/lang/String;)Ljava/lang/String;
+                move-result-object v0
+                invoke-virtual {p3}, Ljava/util/Locale;->getCountry()Ljava/lang/String;
+                move-result-object v0
+                return-object v0
+            .end method
+        """.trimIndent()
+
+        val googleAuthSmali = """
+            .class public final Lcom/bytedance/lobby/google/GoogleAuth;
+            .super Ljava/lang/Object;
+
+            .method public final isAvailable()Z
+                .registers 2
+                const/4 v0, 0x1
+                return v0
+            .end method
+        """.trimIndent()
+
+        val dexBytes = assembleSmaliToDexBytes(
+            "RegionReader.smali" to regionUserSmali,
+            "GoogleAuth.smali" to googleAuthSmali,
+        )
+        val entry = DexEntry("classes.dex", dexBytes, Opcodes.forApi(23))
+        val ctx = PatchExecutionContext(listOf(entry))
+
+        val regionRes = SpoofRegionPatch.apply(ctx)
+        assertEquals(PatchOutcome.Status.APPLIED, regionRes.status)
+        assertEquals(6, regionRes.replacements)
+
+        val authRes = GoogleAuthFallbackPatch.apply(ctx)
+        assertEquals(PatchOutcome.Status.APPLIED, authRes.status)
+        assertEquals(1, authRes.replacements)
+
+        val rebuiltBytes = entry.rebuildIfDirty()
+        val rebuiltCtx = PatchExecutionContext(listOf(DexEntry("classes.dex", rebuiltBytes, Opcodes.forApi(23))))
+
+        val googleClass = rebuiltCtx.dexEntries.first().classes().first { it.type == "Lcom/bytedance/lobby/google/GoogleAuth;" }
+        val isAvail = googleClass.methods.first { it.name == "isAvailable" }
+        val origAvail = googleClass.methods.firstOrNull { it.name == "driggyOrigIsAvailable" }
+        assertNotNull("Original isAvailable must be preserved as driggyOrigIsAvailable", origAvail)
+        val insns = isAvail.implementation!!.instructions.toList()
+        assertEquals(Opcode.INVOKE_STATIC, insns[0].opcode)
+        assertEquals(
+            "Ldev/driggy/tiktok/DriggyConfig;->googleAuthFallback",
+            ((insns[0] as ReferenceInstruction).reference as MethodReference).let { "${it.definingClass}->${it.name}" },
+        )
+        assertEquals(Opcode.MOVE_RESULT, insns[1].opcode)
+        assertEquals(Opcode.IF_EQZ, insns[2].opcode)
+
+        val readerClass = rebuiltCtx.dexEntries.first().classes().first { it.type == "Lcom/example/RegionReader;" }
+        val calledTargets = readerClass.methods.first { it.name == "read" }.implementation!!.instructions
+            .filterIsInstance<ReferenceInstruction>()
+            .mapNotNull { it.reference as? MethodReference }
+            .map { "${it.definingClass}->${it.name}" }
+
+        assertTrue(calledTargets.contains("Ldev/driggy/tiktok/RegionInterceptor;->getSimCountryIso"))
+        assertTrue(calledTargets.contains("Ldev/driggy/tiktok/RegionInterceptor;->getNetworkCountryIso"))
+        assertTrue(calledTargets.contains("Ldev/driggy/tiktok/RegionInterceptor;->getSubscriptionCountryIso"))
+        assertTrue(calledTargets.contains("Ldev/driggy/tiktok/RegionInterceptor;->getDefaultDataSubscriptionId"))
+        assertTrue(calledTargets.contains("Ldev/driggy/tiktok/RegionInterceptor;->getSystemProperty"))
+        assertTrue(calledTargets.contains("Ldev/driggy/tiktok/RegionInterceptor;->getLocaleCountry"))
+    }
+
+    @Test
+    fun `all feature patches rewrite accent, download, feed, seekbar, flags, privacy and badges cleanly`() {
+        val sampleFeaturesSmali = """
+            .class public final Lcom/example/FeaturesHarness;
+            .super Ljava/lang/Object;
+
+            .method public colorAndText(Landroid/graphics/Paint;Lcom/bytedance/tux/input/TuxTextView;Lcom/ss/android/ugc/aweme/profile/model/User;)V
+                .registers 6
+                const v0, -0x1d3ab
+                invoke-virtual {p1, v0}, Landroid/graphics/Paint;->setColor(I)V
+                invoke-virtual {p3}, Lcom/ss/android/ugc/aweme/profile/model/User;->getNickname()Ljava/lang/String;
+                move-result-object v1
+                invoke-virtual {p2, v1}, Lcom/bytedance/tux/input/TuxTextView;->setText(Ljava/lang/CharSequence;)V
+                invoke-virtual {p2, v0}, Lcom/bytedance/tux/input/TuxTextView;->setTextColorRes(I)V
+                return-void
+            .end method
+
+            .method public mediaFeedSeekbarClip(Lcom/ss/android/ugc/aweme/feed/model/Video;Lcom/ss/android/ugc/aweme/feed/model/PhotoModeImageUrlModel;Lcom/ss/android/ugc/aweme/feed/model/FeedItemList;Landroid/view/View;Landroid/content/ClipboardManager;Landroid/content/ClipData;Lcom/ss/android/ugc/feed/platform/panel/digg/IDiggComponentAbility;Landroid/view/MotionEvent;)V
+                .registers 12
+                invoke-virtual {p1}, Lcom/ss/android/ugc/aweme/feed/model/Video;->getDownloadAddr()Lcom/ss/android/ugc/aweme/base/model/UrlModel;
+                move-result-object v0
+                iget-object v1, p2, Lcom/ss/android/ugc/aweme/feed/model/PhotoModeImageUrlModel;->ownerWatermarkImage:Lcom/ss/android/ugc/aweme/base/model/UrlModel;
+                invoke-virtual {p3}, Lcom/ss/android/ugc/aweme/feed/model/FeedItemList;->getItems()Ljava/util/List;
+                move-result-object v0
+                const/4 v0, 0x2
+                invoke-virtual {p4, v0}, Landroid/view/View;->setSeekBarShowType(I)V
+                invoke-interface {p7, p8}, Lcom/ss/android/ugc/feed/platform/panel/digg/IDiggComponentAbility;->handleDoubleClick(Landroid/view/MotionEvent;)V
+                invoke-virtual {p5, p6}, Landroid/content/ClipboardManager;->setPrimaryClip(Landroid/content/ClipData;)V
+                return-void
+            .end method
+
+            .method public watermarkCanvas(Landroid/graphics/Canvas;Landroid/graphics/Bitmap;Landroid/graphics/Paint;)V
+                .registers 6
+                const-string v0, "[tiktok_logo]"
+                const/4 v1, 0x0
+                invoke-virtual {p1, p2, v1, v1, p3}, Landroid/graphics/Canvas;->drawBitmap(Landroid/graphics/Bitmap;FFLandroid/graphics/Paint;)V
+                return-void
+            .end method
+
+            .method public probeFlags(LX/FakeFlags;)Z
+                .registers 4
+                const-string v0, "long_press_speed_up_lock"
+                const/4 v1, 0x0
+                invoke-virtual {p1, v0, v1}, LX/FakeFlags;->LIZ(Ljava/lang/String;Z)Z
+                move-result v0
+                return v0
+            .end method
+        """.trimIndent()
+
+        val fakeFlagReaderSmali = """
+            .class public final LX/FakeFlags;
+            .super Ljava/lang/Object;
+
+            .method public final LIZ(Ljava/lang/String;Z)Z
+                .registers 5
+                return p2
+            .end method
+        """.trimIndent()
+
+        val dexBytes = assembleSmaliToDexBytes(
+            "FeaturesHarness.smali" to sampleFeaturesSmali,
+            "FakeFlags.smali" to fakeFlagReaderSmali,
+        )
+        val entry = DexEntry("classes.dex", dexBytes, Opcodes.forApi(23))
+        val ctx = PatchExecutionContext(listOf(entry))
+
+        val patches = listOf(
+            AccentColorPatch,
+            DownloadNoWatermarkPatch,
+            FeedFilterPatch,
+            PlayerEnhancementsPatch,
+            PrivacyAndCommentsPatch,
+            BadgesPatch,
+        )
+        for (p in patches) {
+            val res = p.apply(ctx)
+            assertEquals("Patch ${p.id} should succeed: ${res.details}", PatchOutcome.Status.APPLIED, res.status)
+            assertTrue("Patch ${p.id} replacements > 0", res.replacements > 0)
+        }
+
+        val rebuilt = entry.rebuildIfDirty()
+        val verifyCtx = PatchExecutionContext(listOf(DexEntry("classes.dex", rebuilt, Opcodes.forApi(23))))
+        val harness = verifyCtx.dexEntries.first().classes().first { it.type == "Lcom/example/FeaturesHarness;" }
+        val allCalled = harness.methods.flatMap { m ->
+            m.implementation!!.instructions
+                .filterIsInstance<ReferenceInstruction>()
+                .mapNotNull { it.reference as? MethodReference }
+                .map { "${it.definingClass}->${it.name}" }
+        }.toSet()
+
+        assertTrue(allCalled.contains("Ldev/driggy/tiktok/AccentHook;->accent"))
+        assertTrue(allCalled.contains("Ldev/driggy/tiktok/AccentHook;->setColor"))
+        assertTrue(allCalled.contains("Ldev/driggy/tiktok/AccentHook;->setTextColorRes"))
+        assertTrue(allCalled.contains("Ldev/driggy/tiktok/DownloadHook;->getDownloadAddr"))
+        assertTrue(allCalled.contains("Ldev/driggy/tiktok/DownloadHook;->ownerWatermarkImage"))
+        assertTrue(allCalled.contains("Ldev/driggy/tiktok/WatermarkHook;->drawBitmap"))
+        assertTrue(allCalled.contains("Ldev/driggy/tiktok/FeedHook;->getItems"))
+        assertTrue(allCalled.contains("Ldev/driggy/tiktok/PlayerHook;->setSeekBarShowType"))
+        assertTrue(allCalled.contains("Ldev/driggy/tiktok/PlayerHook;->handleDoubleClick"))
+        assertTrue(allCalled.contains("Ldev/driggy/tiktok/PrivacyHook;->setPrimaryClip"))
+        assertTrue(allCalled.contains("Ldev/driggy/tiktok/BadgeHook;->getNickname"))
+        assertTrue(allCalled.contains("Ldev/driggy/tiktok/BadgeHook;->setText"))
+
+        // Проверяем корректный адрес прыжка пролога FlagsHook (должен перепрыгнуть вперед на оригинальный return p2, а не на 0)
+        val flagReaderCls = verifyCtx.dexEntries.first().classes().first { it.type == "LX/FakeFlags;" }
+        val lizInsns = flagReaderCls.methods.first { it.name == "LIZ" }.implementation!!.instructions.toList()
+        assertEquals(Opcode.INVOKE_STATIC, lizInsns[0].opcode)
+        assertEquals(Opcode.MOVE_RESULT_OBJECT, lizInsns[1].opcode)
+        assertEquals(Opcode.IF_EQZ, lizInsns[2].opcode)
+        val jump = lizInsns[2] as Instruction21t
+        assertTrue("if-eqz target code offset must jump past prologue, was ${jump.codeOffset}", jump.codeOffset > 0)
+    }
+
+    @Test
+    fun `compose settings row patch clones cell and hooks ManagePostsVM group cleanly`() {
+        val cellSmali = """
+            .class public final LX/FakeCell;
+            .super Ljava/lang/Object;
+
+            .method public static final LIZ(LX/FakeState;ZZLX/FakeComposer;I)V
+                .registers 24
+                const/4 v1, 0x0
+                new-instance v0, Lkotlin/jvm/internal/AwS0S0121000_test;
+                move-object v6, v0
+                move-object/from16 v7, p0
+                move/from16 v8, p1
+                move/from16 v9, p2
+                move/from16 v10, p4
+                const/4 v11, 0x1
+                invoke-direct/range {v6 .. v11}, Lkotlin/jvm/internal/AwS0S0121000_test;-><init>(LX/FakeState;ZZII)V
+                iput-object v0, v1, LX/FakeScope;->lambda:Lkotlin/jvm/functions/Function2;
+                sget-object v0, LX/FakeIcons;->note:LX/FakeIconEnum;
+                move-object/from16 v2, p3
+                invoke-static {v0, v2}, LX/FakeIconFactory;->icon(LX/FakeIconEnum;LX/FakeComposer;)Ljava/lang/Object;
+                move-result-object v19
+                const v0, 0x7f110001
+                invoke-static {v0, v2}, LX/FakeStrings;->get(ILX/FakeComposer;)Ljava/lang/String;
+                move-result-object v0
+                return-void
+            .end method
+
+            .method public static final LIZIZ(ZZLcom/ss/android/ugc/aweme/setting/ui/rvmpcompose/group/content/cell/DisplayVM;LX/FakeComposer;II)V
+                .registers 6
+                return-void
+            .end method
+        """.trimIndent()
+
+        val groupSmali = """
+            .class public final LX/FakeGroup;
+            .super Ljava/lang/Object;
+
+            .method public static final top(LX/FakeVM;ZZLX/FakeComposer;I)V
+                .registers 16
+                const/4 v9, 0x1
+                const/4 v10, 0x0
+                const/4 v11, 0x0
+                move-object v12, p3
+                const/4 v13, 0x0
+                const/4 v14, 0x0
+                invoke-static/range {v9 .. v14}, LX/FakePostsCell;->draw(ZZLcom/ss/android/ugc/aweme/setting/ui/rvmpcompose/group/top/cell/ManagePostsVM;LX/FakeComposer;II)V
+                return-void
+            .end method
+        """.trimIndent()
+
+        val dexBytes = assembleSmaliToDexBytes(
+            "FakeCell.smali" to cellSmali,
+            "FakeGroup.smali" to groupSmali,
+        )
+        val entry = DexEntry("classes.dex", dexBytes, Opcodes.forApi(23))
+        val ctx = PatchExecutionContext(listOf(entry))
+
+        val res = ComposeSettingsRowPatch.apply(ctx)
+        assertEquals(PatchOutcome.Status.APPLIED, res.status)
+        assertEquals("X.FakeCell", ctx.runtimeProps["compose.cell"])
+        assertEquals("X.FakeState", ctx.runtimeProps["compose.state"])
+        assertEquals("driggyCell", ctx.runtimeProps["compose.method"])
+
+        val rebuilt = entry.rebuildIfDirty()
+        val verifyCtx = PatchExecutionContext(listOf(DexEntry("classes.dex", rebuilt, Opcodes.forApi(23))))
+        val cellCls = verifyCtx.dexEntries.first().classes().first { it.type == "LX/FakeCell;" }
+        val driggyCell = cellCls.methods.firstOrNull { it.name == "driggyCell" }
+        assertNotNull("driggyCell method must be added", driggyCell)
+
+        val cellTargets = driggyCell!!.implementation!!.instructions
+            .filterIsInstance<ReferenceInstruction>()
+            .mapNotNull { it.reference as? MethodReference }
+            .map { "${it.definingClass}->${it.name}" }
+        assertTrue(cellTargets.contains("Ldev/driggy/tiktok/DriggyComposeRow;->title"))
+        assertTrue(cellTargets.contains("Ldev/driggy/tiktok/DriggyComposeRow;->again"))
+        assertTrue(cellTargets.contains("Ldev/driggy/tiktok/DriggyComposeRow;->iconPainter"))
+        assertEquals("java.lang.Object", ctx.runtimeProps["compose.painter"])
+
+        val groupCls = verifyCtx.dexEntries.first().classes().first { it.type == "LX/FakeGroup;" }
+        val groupTargets = groupCls.methods.first { it.name == "top" }.implementation!!.instructions
+            .filterIsInstance<ReferenceInstruction>()
+            .mapNotNull { it.reference as? MethodReference }
+            .map { "${it.definingClass}->${it.name}" }
+        assertTrue(groupTargets.contains("Ldev/driggy/tiktok/DriggyComposeRow;->draw"))
+    }
+
+    @Test
+    fun `reports missing fingerprint when GoogleAuth is absent`() {
+        val emptySmali = """
+            .class public final Lcom/example/Dummy;
+            .super Ljava/lang/Object;
+            .method public hello()V
+                .registers 1
+                const-string v0, "google_web"
+                return-void
+            .end method
+        """.trimIndent()
+        val dexBytes = assembleSmaliToDexBytes("Dummy.smali" to emptySmali)
+        val ctx = PatchExecutionContext(listOf(DexEntry("classes.dex", dexBytes, Opcodes.forApi(23))))
+
+        val authRes = GoogleAuthFallbackPatch.apply(ctx)
+        assertEquals(PatchOutcome.Status.FAILED_FINGERPRINT, authRes.status)
+        assertEquals(listOf("GoogleAuth.isAvailable"), authRes.missingFingerprints)
+    }
+
+    @Test
+    fun `patch engine processes disk-backed multi-dex apk with extra assets and verifies output`() {
+        val workDir = java.nio.file.Files.createTempDirectory("driggy-engine-test").toFile()
+        try {
+            val dex1 = assembleSmaliToDexBytes(
+                "RegionReader.smali" to """
+                    .class public final Lcom/example/RegionReader;
+                    .super Ljava/lang/Object;
+                    .method public read(Landroid/telephony/TelephonyManager;)Ljava/lang/String;
+                        .registers 3
+                        invoke-virtual {p1}, Landroid/telephony/TelephonyManager;->getSimCountryIso()Ljava/lang/String;
+                        move-result-object v0
+                        invoke-virtual {p1}, Landroid/telephony/TelephonyManager;->getNetworkCountryIso()Ljava/lang/String;
+                        move-result-object v0
+                        return-object v0
+                    .end method
+                """.trimIndent(),
+            )
+            val dex2 = assembleSmaliToDexBytes(
+                "GoogleAuth.smali" to """
+                    .class public final Lcom/bytedance/lobby/google/GoogleAuth;
+                    .super Ljava/lang/Object;
+                    .method public final isAvailable()Z
+                        .registers 2
+                        const/4 v0, 0x1
+                        return v0
+                    .end method
+                """.trimIndent(),
+            )
+            val extraDex = assembleSmaliToDexBytes(
+                "RegionInterceptor.smali" to """
+                    .class public final Ldev/driggy/tiktok/RegionInterceptor;
+                    .super Ljava/lang/Object;
+                    .method public static getSimCountryIso(Landroid/telephony/TelephonyManager;)Ljava/lang/String;
+                        .registers 2
+                        const-string v0, "US"
+                        return-object v0
+                    .end method
+                """.trimIndent(),
+            )
+
+            val inputApk = File(workDir, "universal.apk")
+            ZipOutputStream(inputApk.outputStream()).use { zos ->
+                zos.putNextEntry(ZipEntry("AndroidManifest.xml"))
+                zos.write(buildMinimalTikTokManifest())
+                zos.closeEntry()
+                zos.putNextEntry(ZipEntry("resources.arsc"))
+                zos.write("ARSC".toByteArray())
+                zos.closeEntry()
+                zos.putNextEntry(ZipEntry("lib/arm64-v8a/libtest.so"))
+                zos.write(byteArrayOf(0x7F, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte()))
+                zos.closeEntry()
+                zos.putNextEntry(ZipEntry("classes.dex"))
+                zos.write(dex1)
+                zos.closeEntry()
+                zos.putNextEntry(ZipEntry("classes2.dex"))
+                zos.write(dex2)
+                zos.closeEntry()
+            }
+
+            val inspection = DriggyPatchEngine.InspectionReport(
+                prepared = dev.driggy.core.SplitApkMerger.PreparedInput(
+                    universalApk = inputApk,
+                    manifest = AxmlEditor.parse(buildMinimalTikTokManifest()).inspect(),
+                    signature = dev.driggy.core.TikTokSignature.VerificationResult(true, emptyList(), null, "OK"),
+                    wasSplitBundle = false,
+                    mergedSplitNames = emptyList(),
+                ),
+                versionSupport = DriggyPatchEngine.VersionSupport.OFFICIALLY_TESTED,
+                warningMessage = null,
+            )
+
+            val outputApk = File(workDir, "patched.apk")
+            val keystoreFile = File(workDir, "test.p12")
+            val patchWorkDir = File(workDir, "patch-work")
+
+            val report = DriggyPatchEngine.patchAndSign(
+                inspection = inspection,
+                patches = listOf(SpoofRegionPatch, GoogleAuthFallbackPatch),
+                extensionDexBytes = extraDex,
+                workDir = patchWorkDir,
+                outputApk = outputApk,
+                keyStoreFile = keystoreFile,
+                extraAssets = mapOf("assets/driggy_badges.json" to """{"badges":[]}""".toByteArray()),
+            )
+
+            assertEquals(2, report.outcomes.size)
+            assertTrue(report.outcomes.all { it.status == PatchOutcome.Status.APPLIED })
+            assertTrue(outputApk.isFile && outputApk.length() > 0)
+            val verified = ApkVerifier.Builder(outputApk).build().verify()
+            assertTrue("Patched APK failed signature verification: ${verified.errors}", verified.isVerified)
+            ZipFile(outputApk).use { zf ->
+                assertNotNull(zf.getEntry("classes3.dex"))
+                assertNotNull(zf.getEntry("assets/driggy_badges.json"))
+                val rebuiltManifest = zf.getInputStream(zf.getEntry("AndroidManifest.xml")).use { it.readBytes() }
+                val axml = AxmlEditor.parse(rebuiltManifest)
+                assertTrue(axml.hasProvider(DriggyPatchEngine.DRIGGY_INIT_PROVIDER))
+                assertTrue(axml.hasActivity(DriggyPatchEngine.DRIGGY_SETTINGS_ACTIVITY))
+                assertTrue(axml.hasActivity(DriggyPatchEngine.DRIGGY_REGION_ACTIVITY))
+                assertTrue(axml.hasActivity(DriggyPatchEngine.DRIGGY_AD_EDITOR_ACTIVITY))
+            }
+        } finally {
+            workDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `loading shapes patch injects morphing spinner hook cleanly`() {
+        val loaderSmali = """
+            .class public final LX/FakeLoader;
+            .super Landroid/view/View;
+
+            .field private mode:Landroid/graphics/PorterDuffXfermode;
+
+            .method public final setProgressBarInfo(I)V
+                .registers 2
+                return-void
+            .end method
+
+            .method public final onDraw(Landroid/graphics/Canvas;)V
+                .registers 5
+                return-void
+            .end method
+        """.trimIndent()
+
+        val dexBytes = assembleSmaliToDexBytes("FakeLoader.smali" to loaderSmali)
+        val entry = DexEntry("classes.dex", dexBytes, Opcodes.forApi(23))
+        val ctx = PatchExecutionContext(listOf(entry))
+
+        val loadingRes = LoadingShapesPatch.apply(ctx)
+        assertEquals(PatchOutcome.Status.APPLIED, loadingRes.status)
+        assertEquals(1, loadingRes.replacements)
+
+        val rebuilt = entry.rebuildIfDirty()
+        val verifyCtx = PatchExecutionContext(listOf(DexEntry("classes.dex", rebuilt, Opcodes.forApi(23))))
+        val loaderCls = verifyCtx.dexEntries.first().classes().first { it.type == "LX/FakeLoader;" }
+        val onDrawTargets = loaderCls.methods.first { it.name == "onDraw" }.implementation!!.instructions
+            .filterIsInstance<ReferenceInstruction>()
+            .mapNotNull { it.reference as? MethodReference }
+            .map { "${it.definingClass}->${it.name}" }
+        assertTrue(onDrawTargets.contains("Ldev/driggy/tiktok/LoadingHook;->draw"))
+    }
+
+    @Test
+    fun `accent patch discovers obfuscated TuxIconDrawable field names across versions`() {
+        val smali = """
+            .class public Lcom/bytedance/tux/drawable/TuxIconDrawable;
+            .super Landroid/graphics/drawable/Drawable;
+            .field public LIZ:Landroid/graphics/drawable/Drawable;
+            .field public LJIILL:Ljava/lang/Integer;
+            .method public constructor <init>(Landroid/content/Context;I)V
+                .registers 5
+                invoke-direct {p0}, Landroid/graphics/drawable/Drawable;-><init>()V
+                invoke-virtual {p1, p2}, Landroid/content/Context;->getDrawable(I)Landroid/graphics/drawable/Drawable;
+                move-result-object v0
+                iput-object v0, p0, Lcom/bytedance/tux/drawable/TuxIconDrawable;->LIZ:Landroid/graphics/drawable/Drawable;
+                return-void
+            .end method
+            .method public final LJFF(I)V
+                .registers 3
+                invoke-static {p1}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
+                move-result-object v0
+                iput-object v0, p0, Lcom/bytedance/tux/drawable/TuxIconDrawable;->LJIILL:Ljava/lang/Integer;
+                return-void
+            .end method
+        """.trimIndent()
+        val dexBytes = assembleSmaliToDexBytes("TuxIconDrawable.smali" to smali)
+        val ctx = PatchExecutionContext(listOf(DexEntry("classes.dex", dexBytes, Opcodes.forApi(26))))
+
+        val outcome = AccentColorPatch.apply(ctx)
+        assertEquals(PatchOutcome.Status.APPLIED, outcome.status)
+        assertEquals("LIZ", ctx.runtimeProps["tux_icon_drawable_field"])
+        assertEquals("LJIILL", ctx.runtimeProps["tux_icon_tint_field"])
+    }
+
+    @Test
+    fun `share ad patch discovers protocol builder comparator and report sheet action metadata`() {
+        val fakePkgSmali = """
+            .class public Lcom/ss/android/ugc/aweme/share/base/model/BaseSharePackage;
+            .super Ljava/lang/Object;
+            .method public constructor <init>()V
+                .registers 1
+                invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+                return-void
+            .end method
+        """.trimIndent()
+
+        val fakeAwemePkgSmali = """
+            .class public Lcom/ss/android/ugc/aweme/share/improve/pkg/AwemeSharePackage;
+            .super Lcom/ss/android/ugc/aweme/share/base/model/BaseSharePackage;
+            .field public aweme:Lcom/ss/android/ugc/aweme/feed/model/Aweme;
+            .method public final LJJI()Lcom/ss/android/ugc/aweme/feed/model/Aweme;
+                .registers 2
+                iget-object v0, p0, Lcom/ss/android/ugc/aweme/share/improve/pkg/AwemeSharePackage;->aweme:Lcom/ss/android/ugc/aweme/feed/model/Aweme;
+                return-object v0
+            .end method
+        """.trimIndent()
+
+        val fakeEnumSmali = """
+            .class public final enum LX/0gmn;
+            .super Ljava/lang/Enum;
+            .field public static final enum ShareButton:LX/0gmn;
+            .method static constructor <clinit>()V
+                .registers 1
+                return-void
+            .end method
+        """.trimIndent()
+
+        val fakeStyleEnumSmali = """
+            .class public final enum LX/17ju;
+            .super Ljava/lang/Enum;
+            .field public static final enum NORMAL:LX/17ju;
+            .method static constructor <clinit>()V
+                .registers 1
+                return-void
+            .end method
+        """.trimIndent()
+
+        val fakeIfaceSmali = """
+            .class public interface abstract LX/0Hwp;
+            .super Ljava/lang/Object;
+            .method public abstract LJ()I
+            .end method
+            .method public abstract LJII()LX/0gmn;
+            .end method
+            .method public abstract LJIIIIZZ()Ljava/lang/String;
+            .end method
+            .method public abstract LJIIL()I
+            .end method
+            .method public abstract LJIJJ(Lcom/ss/android/ugc/aweme/share/base/model/BaseSharePackage;Landroid/content/Context;)V
+            .end method
+            .method public abstract LJJI()Z
+            .end method
+            .method public abstract LJJIIZI(Landroid/view/View;Lcom/ss/android/ugc/aweme/share/base/model/BaseSharePackage;)V
+            .end method
+            .method public abstract LJJIJIIJI()LX/17ju;
+            .end method
+            .method public abstract LJJIJIIJIL(Landroid/view/View;Lcom/ss/android/ugc/aweme/share/base/model/BaseSharePackage;)V
+            .end method
+            .method public abstract LJJIJL(Lcom/ss/android/ugc/aweme/share/base/model/BaseSharePackage;Landroid/content/Context;)V
+            .end method
+            .method public abstract LJJIL(Lcom/ss/android/ugc/aweme/share/base/model/BaseSharePackage;Landroid/content/Context;)V
+            .end method
+            .method public abstract LJJJI(Landroid/widget/TextView;)V
+            .end method
+            .method public abstract LJJJJJ(Landroid/view/View;Lcom/ss/android/ugc/aweme/share/base/model/BaseSharePackage;)V
+            .end method
+            .method public abstract enable()Z
+            .end method
+            .method public abstract key()Ljava/lang/String;
+            .end method
+        """.trimIndent()
+
+        val fakeHelperSmali = """
+            .class public final LX/0M91;
+            .super Ljava/lang/Object;
+            .method public static LIZ(LX/0Hwp;Landroid/view/View;Lcom/ss/android/ugc/aweme/share/base/model/BaseSharePackage;)V
+                .registers 3
+                invoke-interface {p0, p1, p2}, LX/0Hwp;->LJJIJIIJIL(Landroid/view/View;Lcom/ss/android/ugc/aweme/share/base/model/BaseSharePackage;)V
+                return-void
+            .end method
+            .method public static LIZIZ(LX/0Hwp;Landroid/view/View;Lcom/ss/android/ugc/aweme/share/base/model/BaseSharePackage;)V
+                .registers 5
+                invoke-interface {p0, p1, p2}, LX/0Hwp;->LJJJJJ(Landroid/view/View;Lcom/ss/android/ugc/aweme/share/base/model/BaseSharePackage;)V
+                invoke-virtual {p1}, Landroid/view/View;->getContext()Landroid/content/Context;
+                move-result-object v0
+                invoke-interface {p0, p2, v0}, LX/0Hwp;->LJJIJL(Lcom/ss/android/ugc/aweme/share/base/model/BaseSharePackage;Landroid/content/Context;)V
+                return-void
+            .end method
+            .method public static LIZLLL(Landroid/content/Context;Lcom/ss/android/ugc/aweme/share/base/model/BaseSharePackage;LX/0Hwp;)V
+                .registers 3
+                invoke-interface {p2, p1, p0}, LX/0Hwp;->LJIJJ(Lcom/ss/android/ugc/aweme/share/base/model/BaseSharePackage;Landroid/content/Context;)V
+                return-void
+            .end method
+            .method public static LJ(LX/0Hwp;Landroid/widget/TextView;)V
+                .registers 3
+                invoke-interface {p0}, LX/0Hwp;->LJIIIIZZ()Ljava/lang/String;
+                move-result-object v0
+                invoke-virtual {p1, v0}, Landroid/widget/TextView;->setText(Ljava/lang/CharSequence;)V
+                return-void
+            .end method
+        """.trimIndent()
+
+        val fakeReportSmali = """
+            .class public final LX/0Lzi;
+            .super Ljava/lang/Object;
+            .implements LX/0Hwp;
+            .method public final LJ()I
+                .registers 2
+                const v0, 0x7f0407fc
+                return v0
+            .end method
+            .method public final LJII()LX/0gmn;
+                .registers 2
+                sget-object v0, LX/0gmn;->ShareButton:LX/0gmn;
+                return-object v0
+            .end method
+            .method public final LJIIIIZZ()Ljava/lang/String;
+                .registers 2
+                const-string v0, ""
+                return-object v0
+            .end method
+            .method public final LJIIL()I
+                .registers 2
+                const v0, 0x7f040047
+                return v0
+            .end method
+            .method public final LJJI()Z
+                .registers 2
+                const/4 v0, 0x1
+                return v0
+            .end method
+            .method public final LJJIIZI(Landroid/view/View;Lcom/ss/android/ugc/aweme/share/base/model/BaseSharePackage;)V
+                .registers 3
+                invoke-static {p0, p1, p2}, LX/0M91;->LIZ(LX/0Hwp;Landroid/view/View;Lcom/ss/android/ugc/aweme/share/base/model/BaseSharePackage;)V
+                return-void
+            .end method
+            .method public final LJJIJIIJI()LX/17ju;
+                .registers 2
+                sget-object v0, LX/17ju;->NORMAL:LX/17ju;
+                return-object v0
+            .end method
+            .method public final LJJJI(Landroid/widget/TextView;)V
+                .registers 2
+                invoke-static {p0, p1}, LX/0M91;->LJ(LX/0Hwp;Landroid/widget/TextView;)V
+                return-void
+            .end method
+            .method public final enable()Z
+                .registers 2
+                const/4 v0, 0x1
+                return v0
+            .end method
+            .method public final key()Ljava/lang/String;
+                .registers 2
+                const-string v0, "report"
+                return-object v0
+            .end method
+        """.trimIndent()
+
+        val fakeComparatorSmali = """
+            .class public final LX/0Ly8;
+            .super Ljava/lang/Object;
+            .implements Ljava/util/Comparator;
+            .method public final LIZIZ(Ljava/lang/Iterable;)Ljava/util/List;
+                .registers 3
+                new-instance v0, Ljava/util/ArrayList;
+                invoke-direct {v0}, Ljava/util/ArrayList;-><init>()V
+                return-object v0
+            .end method
+            .method public compare(Ljava/lang/Object;Ljava/lang/Object;)I
+                .registers 4
+                const/4 v0, 0x0
+                return v0
+            .end method
+        """.trimIndent()
+
+        val fakeBuilderSmali = """
+            .class public final LX/0Ly3;
+            .super Ljava/lang/Object;
+            .field public LJFF:Ljava/util/List;
+            .field public LJIJ:LX/0Ly8;
+            .field public LJJIIJ:Lcom/ss/android/ugc/aweme/share/base/model/BaseSharePackage;
+            .method public final LJFF()LX/0Kts;
+                .registers 3
+                new-instance v0, LX/0Kts;
+                invoke-direct {v0, p0}, LX/0Kts;-><init>(LX/0Ly3;)V
+                return-object v0
+            .end method
+        """.trimIndent()
+
+        val fakeKtsSmali = """
+            .class public final LX/0Kts;
+            .super Ljava/lang/Object;
+            .field public final LIZ:Ljava/util/List;
+            .field public final LJFF:Ljava/util/List;
+            .field public final LJIJJ:Lcom/ss/android/ugc/aweme/share/base/model/BaseSharePackage;
+            .method public constructor <init>(LX/0Ly3;)V
+                .registers 5
+                invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+                new-instance v0, Ljava/util/ArrayList;
+                invoke-direct {v0}, Ljava/util/ArrayList;-><init>()V
+                iput-object v0, p0, LX/0Kts;->LIZ:Ljava/util/List;
+                iget-object v0, p1, LX/0Ly3;->LJFF:Ljava/util/List;
+                iget-object v1, p1, LX/0Ly3;->LJIJ:LX/0Ly8;
+                invoke-virtual {v1, v0}, LX/0Ly8;->LIZIZ(Ljava/lang/Iterable;)Ljava/util/List;
+                move-result-object v2
+                iput-object v2, p0, LX/0Kts;->LJFF:Ljava/util/List;
+                iget-object v0, p1, LX/0Ly3;->LJJIIJ:Lcom/ss/android/ugc/aweme/share/base/model/BaseSharePackage;
+                iput-object v0, p0, LX/0Kts;->LJIJJ:Lcom/ss/android/ugc/aweme/share/base/model/BaseSharePackage;
+                return-void
+            .end method
+        """.trimIndent()
+
+        val fakeProtocolSmali = """
+            .class public final Lcom/ss/android/ugc/aweme/share/config/TTSheetActionProtocol;
+            .super Ljava/lang/Object;
+            .method public final lk(LX/0Ly3;)V
+                .registers 4
+                iget-object v0, p1, LX/0Ly3;->LJJIIJ:Lcom/ss/android/ugc/aweme/share/base/model/BaseSharePackage;
+                new-instance v1, Ljava/util/ArrayList;
+                invoke-direct {v1}, Ljava/util/ArrayList;-><init>()V
+                iget-object v0, p1, LX/0Ly3;->LJFF:Ljava/util/List;
+                invoke-interface {v0, v1}, Ljava/util/List;->addAll(Ljava/util/Collection;)Z
+                return-void
+            .end method
+        """.trimIndent()
+
+        val dexBytes = assembleSmaliToDexBytes(
+            "BaseSharePackage.smali" to fakePkgSmali,
+            "AwemeSharePackage.smali" to fakeAwemePkgSmali,
+            "EnumBtn.smali" to fakeEnumSmali,
+            "EnumStyle.smali" to fakeStyleEnumSmali,
+            "Hwp.smali" to fakeIfaceSmali,
+            "M91.smali" to fakeHelperSmali,
+            "Lzi.smali" to fakeReportSmali,
+            "Ly8.smali" to fakeComparatorSmali,
+            "Ly3.smali" to fakeBuilderSmali,
+            "Kts.smali" to fakeKtsSmali,
+            "TTSheetActionProtocol.smali" to fakeProtocolSmali,
+        )
+        val entry = DexEntry("classes.dex", dexBytes, Opcodes.forApi(26))
+        val ctx = PatchExecutionContext(listOf(entry))
+
+        val outcome = ShareAdPatch.apply(ctx)
+        assertEquals(PatchOutcome.Status.APPLIED, outcome.status)
+        assertEquals(3, outcome.replacements)
+        assertEquals("LJFF", ctx.runtimeProps["share.builder.actionsField"])
+        assertEquals("LJJIIJ", ctx.runtimeProps["share.builder.pkgField"])
+        assertEquals("LJFF", ctx.runtimeProps["share.kts.actionsField"])
+        assertEquals("LJIJJ", ctx.runtimeProps["share.kts.pkgField"])
+        assertEquals("X.0Hwp", ctx.runtimeProps["share.sheetAction.iface"])
+        assertEquals("LJIIIIZZ", ctx.runtimeProps["share.method.label"])
+        assertEquals("LJJI", ctx.runtimeProps["share.method.visible"])
+        assertEquals("LJ", ctx.runtimeProps["share.method.icon1"])
+        assertEquals(0x7f0407fc.toString(), ctx.runtimeProps["share.report.icon1"])
+        assertEquals("LJIIL", ctx.runtimeProps["share.method.icon2"])
+        assertEquals(0x7f040047.toString(), ctx.runtimeProps["share.report.icon2"])
+        assertEquals("LJII", ctx.runtimeProps["share.method.sheetKind"])
+        assertEquals("X.0gmn", ctx.runtimeProps["share.enum.shareButton"])
+        assertEquals("LJJI", ctx.runtimeProps["share.awemePkg.awemeMethod"])
+        val clickNames = (ctx.runtimeProps["share.method.clickNames"] ?: "").split(',').toSet()
+        assertTrue(clickNames.contains("LJJIIZI"))
+        assertTrue(clickNames.contains("LJJIJIIJIL"))
+        assertTrue(clickNames.contains("LJJJJJ"))
+        assertTrue(clickNames.contains("LJJIJL"))
+        assertTrue(clickNames.contains("LJIJJ"))
+        assertTrue(!clickNames.contains("LJJIL"))
+
+        val verifyCtx = PatchExecutionContext(listOf(DexEntry("classes.dex", entry.rebuildIfDirty(), Opcodes.forApi(26))))
+        val protoCls = verifyCtx.dexEntries.first().classes().first { it.type == "Lcom/ss/android/ugc/aweme/share/config/TTSheetActionProtocol;" }
+        val protoCalls = protoCls.methods.first { it.name == "lk" }.implementation!!.instructions
+            .filterIsInstance<ReferenceInstruction>()
+            .mapNotNull { it.reference as? MethodReference }
+            .map { "${it.definingClass}->${it.name}" }
+        assertTrue(protoCalls.contains("Ldev/driggy/tiktok/ShareHook;->onSheetBuilt"))
+
+        val compCls = verifyCtx.dexEntries.first().classes().first { it.type == "LX/0Ly8;" }
+        val compCalls = compCls.methods.first { it.name == "LIZIZ" }.implementation!!.instructions
+            .filterIsInstance<ReferenceInstruction>()
+            .mapNotNull { it.reference as? MethodReference }
+            .map { "${it.definingClass}->${it.name}" }
+        assertTrue(compCalls.contains("Ldev/driggy/tiktok/ShareHook;->moveReportActionFirst"))
+
+        val ktsCls = verifyCtx.dexEntries.first().classes().first { it.type == "LX/0Kts;" }
+        val ktsCalls = ktsCls.methods.first { it.name == "<init>" }.implementation!!.instructions
+            .filterIsInstance<ReferenceInstruction>()
+            .mapNotNull { it.reference as? MethodReference }
+            .map { "${it.definingClass}->${it.name}" }
+        assertTrue(ktsCalls.contains("Ldev/driggy/tiktok/ShareHook;->onShareConfigCreated"))
+    }
+
+    private fun buildMinimalTikTokManifest(): ByteArray {
+        val strings = listOf(
+            "minSdkVersion",
+            "http://schemas.android.com/apk/res/android",
+            "android",
+            "manifest",
+            "package",
+            "com.zhiliaoapp.musically",
+            "uses-sdk",
+            "application",
+        )
+        val poolBytes = ByteArrayOutputStream().apply {
+            val offsets = IntArray(strings.size)
+            val blob = ByteArrayOutputStream()
+            for (i in strings.indices) {
+                offsets[i] = blob.size()
+                val raw = strings[i].toByteArray(Charsets.UTF_8)
+                blob.write(strings[i].length)
+                blob.write(raw.size)
+                blob.write(raw)
+                blob.write(0)
+            }
+            while (blob.size() % 4 != 0) blob.write(0)
+            val stringsStart = 28 + offsets.size * 4
+            val totalSize = stringsStart + blob.size()
+            val hdr = ByteBuffer.allocate(28).order(ByteOrder.LITTLE_ENDIAN)
+                .putShort(0x0001).putShort(28).putInt(totalSize)
+                .putInt(strings.size).putInt(0).putInt(1 shl 8)
+                .putInt(stringsStart).putInt(0).array()
+            write(hdr)
+            val offBuf = ByteBuffer.allocate(offsets.size * 4).order(ByteOrder.LITTLE_ENDIAN)
+            offsets.forEach { offBuf.putInt(it) }
+            write(offBuf.array())
+            write(blob.toByteArray())
+        }.toByteArray()
+
+        val resMap = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN)
+            .putShort(0x0180).putShort(8).putInt(12).putInt(0x0101020c).array()
+
+        fun chunk(type: Int, line: Int, body: ByteArray): ByteArray {
+            val size = 16 + body.size
+            val hdr = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
+                .putShort(type.toShort()).putShort(16).putInt(size).putInt(line).putInt(-1).array()
+            return hdr + body
+        }
+
+        val nsStart = chunk(0x0100, 1, ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putInt(2).putInt(1).array())
+        val manifestStart = chunk(
+            0x0102, 1,
+            ByteBuffer.allocate(40).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(-1).putInt(3).putShort(20).putShort(20).putShort(1).putShort(0).putShort(0).putShort(0)
+                .putInt(-1).putInt(4).putInt(5).putShort(8).put(0).put(0x03).putInt(5)
+                .array(),
+        )
+        val usesSdkStart = chunk(
+            0x0102, 2,
+            ByteBuffer.allocate(40).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(-1).putInt(6).putShort(20).putShort(20).putShort(1).putShort(0).putShort(0).putShort(0)
+                .putInt(1).putInt(0).putInt(-1).putShort(8).put(0).put(0x10).putInt(26)
+                .array(),
+        )
+        val usesSdkEnd = chunk(0x0103, 2, ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putInt(-1).putInt(6).array())
+        val appStart = chunk(
+            0x0102, 3,
+            ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(-1).putInt(7).putShort(20).putShort(20).putShort(0).putShort(0).putShort(0).putShort(0)
+                .array(),
+        )
+        val appEnd = chunk(0x0103, 3, ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putInt(-1).putInt(7).array())
+        val manifestEnd = chunk(0x0103, 4, ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putInt(-1).putInt(3).array())
+        val nsEnd = chunk(0x0101, 4, ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putInt(2).putInt(1).array())
+
+        val body = poolBytes + resMap + nsStart + manifestStart + usesSdkStart + usesSdkEnd + appStart + appEnd + manifestEnd + nsEnd
+        val top = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+            .putShort(0x0003).putShort(8).putInt(8 + body.size).array()
+        return top + body
+    }
+}
