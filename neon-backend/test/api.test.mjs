@@ -51,8 +51,12 @@ function makeMemoryDeps(opts = {}) {
         }
         return { rows };
       }
+      if (q.includes("FROM user_badges ub") && q.includes("WHERE ub.uid = $1")) {
+        const uid = String(params[0] || "");
+        return { rows: owners.filter((o) => o.uid === uid).map((o) => ({ badge_id: o.badge_id, granted_at: "2026-12-14T18:00:00Z" })) };
+      }
       if (q.includes("FROM user_badges ub")) {
-        return { rows: owners.map((o) => ({ uid: o.uid, badge_id: o.badge_id })) };
+        return { rows: owners.map((o) => ({ uid: o.uid, badge_id: o.badge_id, granted_at: "2026-12-14T18:00:00Z" })) };
       }
       if (q.startsWith("INSERT INTO ad_samples")) {
         const id = adSamples.length + 1;
@@ -182,4 +186,33 @@ test("defaultCallGemini fails over across models on 503 and uses reliable defaul
   assert.equal(res.model, DEFAULT_GEMINI_MODELS[1]);
   assert.equal(res.is_ad, true);
   assert.equal(res.brand, "TestBrand");
+});
+
+test("admin user badges and owners endpoints require Bearer ADMIN_SECRET and return target data", async () => {
+  const { deps } = makeMemoryDeps();
+  const unauthRes = await handleRequest(
+    new Request("https://fn.example/v1/admin/badges/user?uid=7703223534797898774"),
+    deps,
+  );
+  assert.equal(unauthRes.status, 401);
+
+  const authHeaders = { Authorization: "Bearer very-strong-admin-secret-value" };
+  const userRes = await handleRequest(
+    new Request("https://fn.example/v1/admin/badges/user?uid=7703223534797898774", { headers: authHeaders }),
+    deps,
+  );
+  assert.equal(userRes.status, 200);
+  const userJson = await userRes.json();
+  assert.equal(userJson.uid, "7703223534797898774");
+  assert.deepEqual(userJson.badges, ["tester"]);
+  assert.equal(userJson.catalog.length, 2);
+
+  const ownersRes = await handleRequest(
+    new Request("https://fn.example/v1/admin/badges/owners", { headers: authHeaders }),
+    deps,
+  );
+  assert.equal(ownersRes.status, 200);
+  const ownersJson = await ownersRes.json();
+  assert.equal(ownersJson.owners.length, 1);
+  assert.equal(ownersJson.owners[0].uid, "7703223534797898774");
 });

@@ -135,13 +135,28 @@ class PatchesSmokeTest {
             .class public final Lcom/example/FeaturesHarness;
             .super Ljava/lang/Object;
 
-            .method public colorAndText(Landroid/graphics/Paint;Lcom/bytedance/tux/input/TuxTextView;Lcom/ss/android/ugc/aweme/profile/model/User;)V
-                .registers 6
+            .method public colorAndText(Landroid/graphics/Paint;Lcom/bytedance/tux/input/TuxTextView;Lcom/ss/android/ugc/aweme/profile/model/User;Lcom/ss/android/ugc/aweme/friends/model/MutualUser;Lcom/bytedance/android/live/base/model/user/User;Lcom/ss/android/ugc/aweme/im/contacts/api/model/IMUser;Lcom/ss/android/ugc/aweme/im/contacts/api/model/IMUserBaseInfo;Lcom/bytedance/android/live/design/widget/SimpleLiveTextView;)V
+                .registers 14
                 const v0, -0x1d3ab
                 invoke-virtual {p1, v0}, Landroid/graphics/Paint;->setColor(I)V
                 invoke-virtual {p3}, Lcom/ss/android/ugc/aweme/profile/model/User;->getNickname()Ljava/lang/String;
                 move-result-object v1
+                invoke-virtual {p3}, Lcom/ss/android/ugc/aweme/profile/model/User;->getUserDisplayName()Ljava/lang/String;
+                move-result-object v1
+                iget-object v1, p3, Lcom/ss/android/ugc/aweme/profile/model/User;->nickname:Ljava/lang/String;
+                invoke-virtual {p4}, Lcom/ss/android/ugc/aweme/friends/model/MutualUser;->getNickname()Ljava/lang/String;
+                move-result-object v1
+                invoke-virtual {p5}, Lcom/bytedance/android/live/base/model/user/User;->getNickName()Ljava/lang/String;
+                move-result-object v1
+                invoke-virtual {p6}, Lcom/ss/android/ugc/aweme/im/contacts/api/model/IMUser;->getContactName()Ljava/lang/String;
+                move-result-object v1
+                invoke-virtual {p7}, Lcom/ss/android/ugc/aweme/im/contacts/api/model/IMUserBaseInfo;->getContactNickName()Ljava/lang/String;
+                move-result-object v1
+                invoke-virtual/range {p8 .. p8}, Lcom/bytedance/android/live/design/widget/SimpleLiveTextView;->getText()Ljava/lang/CharSequence;
                 invoke-virtual {p2, v1}, Lcom/bytedance/tux/input/TuxTextView;->setText(Ljava/lang/CharSequence;)V
+                invoke-virtual/range {p8 .. p8}, Landroid/view/View;->getContext()Landroid/content/Context;
+                const-string v2, "test"
+                invoke-virtual {p8, v2}, Lcom/bytedance/android/live/design/widget/SimpleLiveTextView;->setText(Ljava/lang/CharSequence;)V
                 invoke-virtual {p2, v0}, Lcom/bytedance/tux/input/TuxTextView;->setTextColorRes(I)V
                 return-void
             .end method
@@ -230,6 +245,12 @@ class PatchesSmokeTest {
         assertTrue(allCalled.contains("Ldev/driggy/tiktok/PlayerHook;->handleDoubleClick"))
         assertTrue(allCalled.contains("Ldev/driggy/tiktok/PrivacyHook;->setPrimaryClip"))
         assertTrue(allCalled.contains("Ldev/driggy/tiktok/BadgeHook;->getNickname"))
+        assertTrue(allCalled.contains("Ldev/driggy/tiktok/BadgeHook;->getUserDisplayName"))
+        assertTrue(allCalled.contains("Ldev/driggy/tiktok/BadgeHook;->nicknameField"))
+        assertTrue(allCalled.contains("Ldev/driggy/tiktok/BadgeHook;->getGenericNickname"))
+        assertTrue(allCalled.contains("Ldev/driggy/tiktok/BadgeHook;->getNickName"))
+        assertTrue(allCalled.contains("Ldev/driggy/tiktok/BadgeHook;->getContactName"))
+        assertTrue(allCalled.contains("Ldev/driggy/tiktok/BadgeHook;->getContactNickName"))
         assertTrue(allCalled.contains("Ldev/driggy/tiktok/BadgeHook;->setText"))
 
         // Проверяем корректный адрес прыжка пролога FlagsHook (должен перепрыгнуть вперед на оригинальный return p2, а не на 0)

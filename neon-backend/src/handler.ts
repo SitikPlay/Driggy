@@ -242,6 +242,67 @@ async function handleAdminBadgeMutation(request: Request, deps: HandlerDeps, gra
   return jsonResponse({ ok: true, action: "revoked", uid, badge_id: badgeId }, 200);
 }
 
+async function handleAdminUserBadges(request: Request, url: URL, deps: HandlerDeps): Promise<Response> {
+  const authError = authorizeAdmin(request, deps);
+  if (authError) return authError;
+
+  const uid = (url.searchParams.get("uid") || "").trim();
+  if (!VALID_UID_RE.test(uid)) {
+    return jsonResponse({ error: "Параметр uid должен содержать от 4 до 32 цифр." }, 400);
+  }
+
+  const badgeRes = await deps.query(
+    "SELECT id, name, description, icon, sort_order FROM badges ORDER BY sort_order ASC, id ASC",
+  );
+  const grantsRes = await deps.query<{ badge_id: string; granted_at: string }>(
+    `SELECT ub.badge_id, ub.granted_at
+     FROM user_badges ub
+     JOIN badges b ON b.id = ub.badge_id
+     WHERE ub.uid = $1
+     ORDER BY b.sort_order ASC, ub.badge_id ASC`,
+    [uid],
+  );
+  const badgeIds = grantsRes.rows.map((r) => String(r.badge_id));
+  return jsonResponse({
+    ok: true,
+    uid,
+    badges: badgeIds,
+    grants: grantsRes.rows,
+    catalog: normalizeBadges(badgeRes.rows),
+  });
+}
+
+async function handleAdminOwnersList(request: Request, deps: HandlerDeps): Promise<Response> {
+  const authError = authorizeAdmin(request, deps);
+  if (authError) return authError;
+
+  const res = await deps.query<{ uid: string; badge_id: string; granted_at: string }>(
+    `SELECT ub.uid, ub.badge_id, ub.granted_at
+     FROM user_badges ub
+     JOIN badges b ON b.id = ub.badge_id
+     ORDER BY ub.granted_at DESC, b.sort_order ASC, ub.badge_id ASC
+     LIMIT 300`,
+  );
+  const byUid = new Map<string, { uid: string; badges: string[]; last_granted_at: string }>();
+  for (const row of res.rows) {
+    const uid = String(row.uid || "").trim();
+    const badgeId = String(row.badge_id || "").trim();
+    const grantedAt = String(row.granted_at || "");
+    if (!uid || !badgeId) continue;
+    let entry = byUid.get(uid);
+    if (!entry) {
+      entry = { uid, badges: [], last_granted_at: grantedAt };
+      byUid.set(uid, entry);
+    }
+    if (!entry.badges.includes(badgeId)) entry.badges.push(badgeId);
+  }
+  return jsonResponse({
+    ok: true,
+    owners: Array.from(byUid.values()),
+    total_rows: res.rows.length,
+  });
+}
+
 export interface GeminiCallOptions {
   fetchImpl?: typeof fetch;
   attemptTimeoutMs?: number;
@@ -528,6 +589,12 @@ export async function handleRequest(request: Request, deps: HandlerDeps): Promis
   }
   if (request.method === "GET" && path === "/v1/badges/prefix") {
     return handlePublicPrefix(request, url, deps);
+  }
+  if (request.method === "GET" && path === "/v1/admin/badges/user") {
+    return handleAdminUserBadges(request, url, deps);
+  }
+  if (request.method === "GET" && path === "/v1/admin/badges/owners") {
+    return handleAdminOwnersList(request, deps);
   }
   if (request.method === "POST" && path === "/v1/admin/badges/grant") {
     return handleAdminBadgeMutation(request, deps, true);

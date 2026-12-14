@@ -51,6 +51,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Значки рядом с никами пользователей (профили, лента, чаты, комментарии).
@@ -62,12 +64,15 @@ import java.util.Map;
 public final class BadgeHook {
 
     public static final String ASSET_CONFIG = "driggy_badges.json";
+    public static final String ADMIN_UID_SHA256 =
+            "be4d8cdb40babf4232199646f5a99216db7659691b9d927acd47ba3128114cae";
 
     private static final String TAG = "DriggyBadges";
     private static final char MARKER_HEAD = '\u200B';
     private static final char[] DIGITS = {'\u200C', '\u200D', '\u2060', '\uFEFF'};
     private static final int MARKER_XOR = 0xA5;
     private static final int WATCH_TAG = 0x44524247; // "DRBG"
+    private static final Object NO_METHOD_SENTINEL = new Object();
 
     public static final class BadgeDef {
         public final int index;
@@ -116,7 +121,11 @@ public final class BadgeHook {
             Collections.<String, List<BadgeDef>>emptyMap()
     );
     private static volatile boolean loaded;
+    private static volatile String cachedSelfUid = "";
+    private static volatile long lastSelfProbeMs;
     private static final Map<String, Bitmap> iconCache = new HashMap<String, Bitmap>();
+    private static final ConcurrentHashMap<String, Object> methodCache =
+            new ConcurrentHashMap<String, Object>();
     private static final Map<String, SeenProfile> recentProfiles = Collections.synchronizedMap(
             new LinkedHashMap<String, SeenProfile>(24, 0.75f, true) {
                 @Override
@@ -129,6 +138,12 @@ public final class BadgeHook {
     private BadgeHook() {}
 
     public static void preload(Context context) {
+        if (cachedSelfUid.isEmpty()) {
+            String remembered = DriggyConfig.lastSelfUid();
+            if (!remembered.isEmpty()) {
+                cachedSelfUid = remembered;
+            }
+        }
         if (loaded || context == null) return;
         reload(context);
     }
@@ -332,6 +347,48 @@ public final class BadgeHook {
         return matched != null ? Collections.unmodifiableList(matched) : Collections.<BadgeDef>emptyList();
     }
 
+    public static List<BadgeDef> visibleBadgesForUid(Context context, String uid) {
+        List<BadgeDef> assigned = badgesForUid(context, uid);
+        if (assigned.isEmpty() || !DriggyConfig.badgesEnabled()) {
+            return Collections.emptyList();
+        }
+        String cleanUid = uid.trim();
+        String selfUid = resolveSelfUidFast();
+        if (selfUid.isEmpty() || !cleanUid.equals(selfUid)) {
+            return assigned;
+        }
+        Set<String> hidden = DriggyConfig.hiddenBadgeIds();
+        String primaryId = DriggyConfig.primaryBadgeId();
+        List<BadgeDef> visible = new ArrayList<BadgeDef>(assigned.size());
+        BadgeDef primaryDef = null;
+        for (BadgeDef def : assigned) {
+            if (hidden.contains(def.id)) continue;
+            if (!primaryId.isEmpty() && primaryId.equals(def.id)) {
+                primaryDef = def;
+            } else {
+                visible.add(def);
+            }
+        }
+        if (primaryDef != null) {
+            visible.add(0, primaryDef);
+        }
+        return Collections.unmodifiableList(visible);
+    }
+
+    public static boolean isAdminUid(String uid) {
+        if (uid == null || uid.trim().isEmpty()) return false;
+        return ADMIN_UID_SHA256.equals(sha256Hex(uid.trim()));
+    }
+
+    public static boolean isAdminAccount(SeenProfile profile) {
+        return profile != null && isAdminUid(profile.uid);
+    }
+
+    public static boolean isCurrentUserAdmin() {
+        SeenProfile current = readCurrentAccount();
+        return isAdminAccount(current);
+    }
+
     // ------------------- Перехват имён на уровне моделей
 
     public static String getNickname(User user) {
@@ -347,7 +404,38 @@ public final class BadgeHook {
     }
 
     public static String nicknameField(User user) {
-        return user == null ? null : user.nickname;
+        if (user == null) return null;
+        String raw = user.nickname;
+        try {
+            String uid = user.getUid();
+            recordProfile(uid, user.getUniqueId(), raw);
+            return decorateName(raw, uid);
+        } catch (Throwable ignored) {
+            return raw;
+        }
+    }
+
+    public static String getUserDisplayName(User user) {
+        if (user == null) return null;
+        String raw = user.getUserDisplayName();
+        try {
+            String uid = user.getUid();
+            recordProfile(uid, user.getUniqueId(), raw);
+            return decorateName(raw, uid);
+        } catch (Throwable ignored) {
+            return raw;
+        }
+    }
+
+    public static String getRemarkName(User user) {
+        if (user == null) return null;
+        String raw = user.getRemarkName();
+        try {
+            String uid = user.getUid();
+            return decorateName(raw, uid);
+        } catch (Throwable ignored) {
+            return raw;
+        }
     }
 
     public static String getNickname(UserProfileInfo profile) {
@@ -368,10 +456,16 @@ public final class BadgeHook {
         if (cleanUid.isEmpty() || "0".equals(cleanUid)) return;
         String cleanNick = stripMarkers(nickname);
         String handle = uniqueId != null ? uniqueId.trim() : "";
-        if (handle.isEmpty() && (cleanNick == null || cleanNick.trim().isEmpty())) return;
-        recentProfiles.put(cleanUid, new SeenProfile(
-                cleanUid, handle, cleanNick == null ? "" : cleanNick.trim()
-        ));
+        SeenProfile prev = recentProfiles.get(cleanUid);
+        if (handle.isEmpty() && prev != null && prev.handle != null) {
+            handle = prev.handle;
+        }
+        String finalNick = cleanNick == null ? "" : cleanNick.trim();
+        if (finalNick.isEmpty() && prev != null && prev.nickname != null) {
+            finalNick = prev.nickname;
+        }
+        if (handle.isEmpty() && finalNick.isEmpty()) return;
+        recentProfiles.put(cleanUid, new SeenProfile(cleanUid, handle, finalNick));
     }
 
     private static Object resolveUserService() {
@@ -420,11 +514,31 @@ public final class BadgeHook {
                 }
             } catch (Throwable ignored2) {
             }
-            if (uid.isEmpty() || "0".equals(uid)) return null;
+            if (uid.isEmpty() || "0".equals(uid)) {
+                cachedSelfUid = "";
+                return null;
+            }
+            cachedSelfUid = uid;
+            DriggyConfig.rememberSelfUid(uid);
             return new SeenProfile(uid, handle, nick == null ? "" : nick.trim());
         } catch (Throwable ignored) {
             return null;
         }
+    }
+
+    private static String resolveSelfUidFast() {
+        long now = android.os.SystemClock.uptimeMillis();
+        String cur = cachedSelfUid;
+        if (cur.isEmpty() || (now - lastSelfProbeMs) > 30_000L) {
+            lastSelfProbeMs = now;
+            readCurrentAccount();
+            cur = cachedSelfUid;
+            if (cur.isEmpty()) {
+                cur = DriggyConfig.lastSelfUid();
+                if (!cur.isEmpty()) cachedSelfUid = cur;
+            }
+        }
+        return cur;
     }
 
     public static List<SeenProfile> recentViewedProfiles() {
@@ -436,24 +550,83 @@ public final class BadgeHook {
     }
 
     public static String getDisplayName(Object contact) {
-        return readImName(contact, "getDisplayName");
+        return readNamedObject(contact, "getDisplayName", false);
     }
 
     public static String getNickName(Object contact) {
-        return readImName(contact, "getNickName");
+        return readNamedObject(contact, "getNickName", true);
     }
 
-    private static String readImName(Object contact, String methodName) {
-        if (contact == null) return null;
+    public static String getContactName(Object contact) {
+        return readNamedObject(contact, "getContactName", false);
+    }
+
+    public static String getContactNickName(Object contact) {
+        return readNamedObject(contact, "getContactNickName", true);
+    }
+
+    public static String getRawNickNameForDisplay(Object contact) {
+        return readNamedObject(contact, "getRawNickNameForDisplay", false);
+    }
+
+    public static String getGenericNickname(Object model) {
+        return readNamedObject(model, "getNickname", true);
+    }
+
+    public static String getObjectRemarkName(Object model) {
+        return readNamedObject(model, "getRemarkName", false);
+    }
+
+    private static Method findCachedMethod(Class<?> cls, String name) {
+        String key = cls.getName() + "#" + name;
+        Object cached = methodCache.get(key);
+        if (cached == NO_METHOD_SENTINEL) return null;
+        if (cached instanceof Method) return (Method) cached;
+        try {
+            Method m = cls.getMethod(name);
+            methodCache.put(key, m);
+            return m;
+        } catch (Throwable ignored) {
+            methodCache.put(key, NO_METHOD_SENTINEL);
+            return null;
+        }
+    }
+
+    private static String resolveUidFromObject(Object model) {
+        if (model == null) return null;
+        Class<?> cls = model.getClass();
+        String[] candidates = {"getUid", "getUserId", "getCurUserId", "getId"};
+        for (String methodName : candidates) {
+            Method m = findCachedMethod(cls, methodName);
+            if (m == null) continue;
+            try {
+                Object val = m.invoke(model);
+                if (val instanceof String) {
+                    String s = ((String) val).trim();
+                    if (!s.isEmpty() && !"0".equals(s)) return s;
+                } else if (val instanceof Number) {
+                    long num = ((Number) val).longValue();
+                    if (num > 0L) return Long.toString(num);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
+    }
+
+    private static String readNamedObject(Object model, String methodName, boolean recordSeen) {
+        if (model == null) return null;
         String name = null;
         try {
-            Method m = contact.getClass().getMethod(methodName);
-            Object val = m.invoke(contact);
+            Method m = findCachedMethod(model.getClass(), methodName);
+            if (m == null) return null;
+            Object val = m.invoke(model);
             name = val instanceof String ? (String) val : null;
-            if (name == null) return null;
-            Method uidM = contact.getClass().getMethod("getUid");
-            Object uidObj = uidM.invoke(contact);
-            String uid = uidObj instanceof String ? (String) uidObj : null;
+            if (name == null || name.isEmpty()) return name;
+            String uid = resolveUidFromObject(model);
+            if (recordSeen && uid != null) {
+                recordProfile(uid, null, name);
+            }
             return decorateName(name, uid);
         } catch (Throwable ignored) {
             return name;
@@ -463,13 +636,12 @@ public final class BadgeHook {
     private static String decorateName(String rawName, String uid) {
         if (rawName == null || rawName.isEmpty()) return rawName;
         String clean = stripMarkers(rawName);
-        if (!DriggyConfig.badgesEnabled() || uid == null || uid.isEmpty()) {
+        if (!DriggyConfig.badgesEnabled() || uid == null || uid.trim().isEmpty()) {
             return clean;
         }
         Context ctx = AppContext.get();
-        if (ctx != null) preload(ctx);
-        List<BadgeDef> assigned = state.byUidHash.get(sha256Hex(uid.trim()));
-        if (assigned == null || assigned.isEmpty()) {
+        List<BadgeDef> assigned = visibleBadgesForUid(ctx, uid);
+        if (assigned.isEmpty()) {
             return clean;
         }
         StringBuilder sb = new StringBuilder(clean.length() + assigned.size() * 5 + 1);
@@ -776,7 +948,8 @@ public final class BadgeHook {
         return fallback;
     }
 
-    private static int defaultColorForIcon(String icon) {
+    static int defaultColorForIcon(String icon) {
+        if ("admin".equals(icon)) return 0xFFD97706;
         if ("tester".equals(icon)) return 0xFF6750A4;
         if ("developer".equals(icon)) return 0xFF0B57D0;
         if ("supporter".equals(icon)) return 0xFFB3261E;

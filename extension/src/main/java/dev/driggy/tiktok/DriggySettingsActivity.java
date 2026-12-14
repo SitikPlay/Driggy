@@ -67,6 +67,7 @@ public final class DriggySettingsActivity extends Activity {
     private static final int PAGE_TOOLKIT = 3;
     private static final int PAGE_ABOUT = 4;
     private static final int PAGE_PROFILE = 5;
+    private static final int PAGE_ADMIN = 6;
 
     private DriggyThemeSkin skin;
     private DriggyMd3.Palette m3;
@@ -75,6 +76,14 @@ public final class DriggySettingsActivity extends Activity {
     private String pausedRegionIso;
     private int pausedAccentColour;
     private boolean profileSyncAttempted;
+    private String adminTargetUid = "";
+    private final List<String> adminTargetBadgeIds = new ArrayList<String>();
+    private boolean adminTargetLoaded;
+    private String adminTargetStatus = "";
+    private final List<BadgeSyncClient.AdminOwnerEntry> adminOwners =
+            new ArrayList<BadgeSyncClient.AdminOwnerEntry>();
+    private boolean adminOwnersLoaded;
+    private boolean adminAutoFetchStarted;
     private FrameLayout rootHost;
 
     @Override
@@ -133,6 +142,7 @@ public final class DriggySettingsActivity extends Activity {
         if ("toolkit".equals(p)) return PAGE_TOOLKIT;
         if ("about".equals(p)) return PAGE_ABOUT;
         if ("profile".equals(p) || "badges".equals(p)) return PAGE_PROFILE;
+        if ("admin".equals(p) && BadgeHook.isCurrentUserAdmin()) return PAGE_ADMIN;
         return PAGE_MENU;
     }
 
@@ -149,6 +159,11 @@ public final class DriggySettingsActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (currentPage == PAGE_ADMIN) {
+            currentPage = PAGE_PROFILE;
+            rebuildUi(false, null, -1);
+            return;
+        }
         if (currentPage != PAGE_MENU) {
             currentPage = PAGE_MENU;
             rebuildUi(false, null, -1);
@@ -220,6 +235,9 @@ public final class DriggySettingsActivity extends Activity {
                     break;
                 case PAGE_PROFILE:
                     buildProfilePage(content);
+                    break;
+                case PAGE_ADMIN:
+                    buildAdminPage(content);
                     break;
                 case PAGE_MENU:
                 default:
@@ -442,6 +460,8 @@ public final class DriggySettingsActivity extends Activity {
                 return "О приложении";
             case PAGE_PROFILE:
                 return "Профиль и значки";
+            case PAGE_ADMIN:
+                return "Панель администратора";
             default:
                 return "Настройки Driggy";
         }
@@ -487,15 +507,19 @@ public final class DriggySettingsActivity extends Activity {
         String profileSub;
         if (self != null) {
             List<BadgeHook.BadgeDef> owned = BadgeHook.badgesForUid(this, self.uid);
+            List<BadgeHook.BadgeDef> shown = BadgeHook.visibleBadgesForUid(this, self.uid);
             String label = !self.handle.isEmpty() ? ("@" + self.handle) : ("UID " + self.uid);
-            profileSub = label + " • значков: " + owned.size() + " • вход Google всегда активен";
+            String countInfo = !DriggyConfig.badgesEnabled()
+                    ? "значки скрыты"
+                    : ("значков: " + shown.size() + "/" + owned.size());
+            profileSub = label + " • " + countInfo + " • настройка и каталог";
         } else {
-            profileSub = "Текущий аккаунт TikTok, ваши значки и UID";
+            profileSub = "Текущий аккаунт, выбор главного значка и каталог";
         }
         coreItems.add(GroupItem.nav(
                 DriggyMd3.ShapeKind.GEM,
                 DriggyMd3.GlyphKind.UID,
-                "Профиль",
+                "Профиль и значки",
                 profileSub,
                 new View.OnClickListener() {
                     @Override
@@ -505,6 +529,27 @@ public final class DriggySettingsActivity extends Activity {
                 }
         ));
         addGroupedSection(parent, coreItems);
+
+        if (BadgeHook.isAdminAccount(self)) {
+            addSectionHeader(parent, "Администрирование");
+            List<GroupItem> adminItems = new ArrayList<GroupItem>();
+            boolean hasKey = !DriggyConfig.adminSecret().isEmpty();
+            adminItems.add(GroupItem.nav(
+                    DriggyMd3.ShapeKind.SOFT_HEX,
+                    DriggyMd3.GlyphKind.SHIELD,
+                    "Панель администратора",
+                    hasKey
+                            ? "Выдача и снятие значков по UID в базе Neon"
+                            : "Выдача значков по UID • введите ключ на устройстве",
+                    new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            navigateTo(PAGE_ADMIN);
+                        }
+                    }
+            ));
+            addGroupedSection(parent, adminItems);
+        }
 
         addSectionHeader(parent, "Оформление");
         boolean myTheme = DriggyConfig.uiThemeMode() == DriggyConfig.THEME_MATERIAL_YOU;
@@ -1167,7 +1212,7 @@ public final class DriggySettingsActivity extends Activity {
         addGroupedSection(parent, items);
     }
 
-    // ------------------- Подраздел 5: Профиль и выданные значки
+    // ------------------- Подраздел 5: Профиль и настройка значков
 
     private void buildProfilePage(LinearLayout parent) {
         if (!profileSyncAttempted && BadgeSyncClient.lastSyncTimestampMs() == 0L) {
@@ -1260,12 +1305,77 @@ public final class DriggySettingsActivity extends Activity {
         }
         parent.addView(accountCard);
 
-        List<BadgeHook.BadgeDef> myBadges = self != null
+        // Эксклюзивная точка входа в админку — ТОЛЬКО для UID администратора
+        if (BadgeHook.isAdminAccount(self)) {
+            addSectionHeader(parent, "Администрирование");
+            List<GroupItem> adminItems = new ArrayList<GroupItem>();
+            boolean hasKey = !DriggyConfig.adminSecret().isEmpty();
+            adminItems.add(GroupItem.nav(
+                    DriggyMd3.ShapeKind.SOFT_HEX,
+                    DriggyMd3.GlyphKind.SHIELD,
+                    "Панель администратора",
+                    hasKey
+                            ? "Выдача и снятие значков по UID в базе Neon"
+                            : "Выдача значков по UID • введите ключ администратора",
+                    new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            navigateTo(PAGE_ADMIN);
+                        }
+                    }
+            ));
+            addGroupedSection(parent, adminItems);
+        }
+
+        // Общие настройки показа значков рядом с никами везде в приложении
+        final List<BadgeHook.BadgeDef> myBadges = self != null
                 ? BadgeHook.badgesForUid(this, self.uid)
                 : java.util.Collections.<BadgeHook.BadgeDef>emptyList();
+        final List<BadgeHook.BadgeDef> visibleBadges = self != null
+                ? BadgeHook.visibleBadgesForUid(this, self.uid)
+                : java.util.Collections.<BadgeHook.BadgeDef>emptyList();
+        String primaryId = DriggyConfig.primaryBadgeId();
+        BadgeHook.BadgeDef primaryDef = null;
+        for (BadgeHook.BadgeDef def : visibleBadges) {
+            if (!primaryId.isEmpty() && primaryId.equals(def.id)) {
+                primaryDef = def;
+                break;
+            }
+        }
+
+        addSectionHeader(parent, "Настройки значков");
+        List<GroupItem> badgeToggleItems = new ArrayList<GroupItem>();
+        String masterSub;
+        if (!DriggyConfig.badgesEnabled()) {
+            masterSub = "Отключено — значки скрыты во всём приложении";
+        } else if (primaryDef != null) {
+            masterSub = "Главный значок: " + primaryDef.title + " • показаны в профиле, ленте, чатах, эфире и комментариях";
+        } else {
+            masterSub = "Включено везде: профиль, лента, комментарии, чаты и эфир";
+        }
+        badgeToggleItems.add(GroupItem.toggle(
+                DriggyMd3.ShapeKind.SCALLOP,
+                DriggyMd3.GlyphKind.STAR,
+                "Показывать значки рядом с никами",
+                masterSub,
+                DriggyConfig.badgesEnabled(),
+                new ToggleCallback() {
+                    @Override
+                    public void onChanged(boolean checked) {
+                        DriggyConfig.setBadgesEnabled(checked);
+                        DriggyMd3.showOverlaySnackbar(
+                                DriggySettingsActivity.this,
+                                checked ? "Значки включены везде" : "Значки скрыты во всём приложении",
+                                null, null
+                        );
+                    }
+                }
+        ));
+        addGroupedSection(parent, badgeToggleItems);
+
         float d = density();
         int count = myBadges.size();
-        addSectionHeader(parent, "Ваши значки (" + count + ")");
+        addSectionHeader(parent, "Ваши значки (" + visibleBadges.size() + "/" + count + ")");
         StringBuilder badgeIdsLog = new StringBuilder();
         for (int bIdx = 0; bIdx < count; bIdx++) {
             if (bIdx > 0) badgeIdsLog.append(',');
@@ -1279,7 +1389,7 @@ public final class DriggySettingsActivity extends Activity {
             LinearLayout empty = makeSectionCard();
             TextView tvEmpty = new TextView(this);
             tvEmpty.setText(self == null
-                    ? "После определения UID здесь отобразятся только значки вашего профиля."
+                    ? "После определения UID здесь отобразятся ваши значки с настройкой видимости и выбором главного."
                     : "У UID " + self.uid + " пока нет выданных значков.");
             tvEmpty.setTextColor(m3.onSurfaceVariant);
             tvEmpty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
@@ -1288,10 +1398,13 @@ public final class DriggySettingsActivity extends Activity {
         } else {
             for (int i = 0; i < count; i++) {
                 final BadgeHook.BadgeDef badge = myBadges.get(i);
+                final boolean isVisible = DriggyConfig.isBadgeVisible(badge.id);
+                final boolean isPrimary = isVisible && badge.id.equals(primaryId);
+
                 LinearLayout row = new LinearLayout(this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setMinimumHeight(dp(64));
+                row.setMinimumHeight(dp(72));
                 row.setPadding(dp(14), dp(12), dp(14), dp(12));
                 row.setBackground(DriggyMd3.groupedCardDrawable(
                         i, count, m3.surfaceContainerLow, m3.outlineVariant, d, outerDp, innerDp));
@@ -1303,9 +1416,10 @@ public final class DriggySettingsActivity extends Activity {
 
                 FrameLayout iconWrap = new FrameLayout(this);
                 GradientDrawable iconBg = new GradientDrawable();
-                iconBg.setColor(m3.secondaryContainer);
+                iconBg.setColor(isPrimary ? m3.primaryContainer : m3.secondaryContainer);
                 iconBg.setCornerRadius(dp(m3.expressive ? 16 : 12));
                 iconWrap.setBackground(iconBg);
+                iconWrap.setAlpha(isVisible ? 1f : 0.42f);
                 Bitmap bmp = BadgeHook.loadBadgeBitmap(this, badge, dp(36));
                 ImageView iv = new ImageView(this);
                 iv.setImageBitmap(bmp);
@@ -1313,7 +1427,10 @@ public final class DriggySettingsActivity extends Activity {
                 FrameLayout.LayoutParams ivLp = new FrameLayout.LayoutParams(dp(34), dp(34));
                 ivLp.gravity = Gravity.CENTER;
                 iconWrap.addView(iv, ivLp);
-                row.addView(iconWrap, new LinearLayout.LayoutParams(dp(44), dp(44)));
+                LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(44), dp(44));
+                iconLp.gravity = Gravity.TOP;
+                iconLp.topMargin = dp(2);
+                row.addView(iconWrap, iconLp);
 
                 LinearLayout textCol = new LinearLayout(this);
                 textCol.setOrientation(LinearLayout.VERTICAL);
@@ -1324,27 +1441,92 @@ public final class DriggySettingsActivity extends Activity {
 
                 TextView tvTitle = new TextView(this);
                 tvTitle.setText(badge.title);
-                tvTitle.setTextColor(m3.onSurface);
+                tvTitle.setTextColor(isVisible ? m3.onSurface : m3.onSurfaceVariant);
                 tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
                 tvTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
                 textCol.addView(tvTitle);
 
+                String stateNote;
+                if (!isVisible) {
+                    stateNote = "Скрыт рядом с ником • включите переключатель, чтобы вернуть";
+                } else if (isPrimary) {
+                    stateNote = "Главный • показывается первым рядом с ником";
+                } else {
+                    stateNote = (badge.text == null || badge.text.trim().isEmpty())
+                            ? ("ID: " + badge.id)
+                            : badge.text;
+                }
                 TextView tvDesc = new TextView(this);
-                tvDesc.setText((badge.text == null || badge.text.trim().isEmpty()) ? ("ID: " + badge.id) : badge.text);
-                tvDesc.setTextColor(m3.onSurfaceVariant);
+                tvDesc.setText(stateNote);
+                tvDesc.setTextColor(isPrimary ? m3.primary : m3.onSurfaceVariant);
                 tvDesc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
                 tvDesc.setMaxLines(2);
                 tvDesc.setEllipsize(TextUtils.TruncateAt.END);
                 tvDesc.setPadding(0, dp(2), 0, 0);
                 textCol.addView(tvDesc);
+
+                TextView primaryChip = new TextView(this);
+                primaryChip.setText(isPrimary ? "\u2605 Главный (сбросить)" : "\u2606 Выбрать главным");
+                primaryChip.setTextColor(isPrimary ? m3.onPrimary : m3.onSecondaryContainer);
+                primaryChip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+                primaryChip.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+                primaryChip.setGravity(Gravity.CENTER);
+                primaryChip.setMinHeight(dp(48));
+                primaryChip.setPadding(dp(14), dp(8), dp(14), dp(8));
+                GradientDrawable chipBg = new GradientDrawable();
+                chipBg.setColor(isPrimary ? m3.primary : m3.secondaryContainer);
+                chipBg.setCornerRadius(dp(m3.expressive ? 999 : 12));
+                primaryChip.setBackground(chipBg);
+                primaryChip.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        if (isPrimary) {
+                            DriggyConfig.setPrimaryBadgeId("");
+                            DriggyMd3.showOverlaySnackbar(
+                                    DriggySettingsActivity.this,
+                                    "Сброшен выбор главного значка (порядок по умолчанию)",
+                                    null, null
+                            );
+                        } else {
+                            DriggyConfig.setBadgeVisible(badge.id, true);
+                            DriggyConfig.setPrimaryBadgeId(badge.id);
+                            DriggyMd3.showOverlaySnackbar(
+                                    DriggySettingsActivity.this,
+                                    "Главный значок: " + badge.title,
+                                    null, null
+                            );
+                        }
+                        rebuildUi(false, null, 0);
+                    }
+                });
+                LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                pLp.topMargin = dp(8);
+                textCol.addView(primaryChip, pLp);
+
                 row.addView(textCol, colLp);
 
-                TextView chev = new TextView(this);
-                chev.setText("\u203A");
-                chev.setTextColor(m3.onSurfaceVariant);
-                chev.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f);
-                chev.setPadding(dp(4), 0, dp(4), dp(2));
-                row.addView(chev);
+                DriggyMd3.M3SwitchView visSwitch = new DriggyMd3.M3SwitchView(this, m3, isVisible);
+                visSwitch.setOnCheckedChangeListener(new DriggyMd3.M3SwitchView.OnCheckedChangeListener() {
+                    @Override
+                    public void onCheckedChanged(DriggyMd3.M3SwitchView view, boolean isChecked) {
+                        DriggyConfig.setBadgeVisible(badge.id, isChecked);
+                        DriggyMd3.showOverlaySnackbar(
+                                DriggySettingsActivity.this,
+                                isChecked ? ("Значок «" + badge.title + "» показан") : ("Значок «" + badge.title + "» скрыт"),
+                                null, null
+                        );
+                        new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (!isFinishing() && !isDestroyed() && currentPage == PAGE_PROFILE) {
+                                    rebuildUi(false, null, 0);
+                                }
+                            }
+                        }, 180L);
+                    }
+                });
+                row.addView(visSwitch);
 
                 row.setOnClickListener(new View.OnClickListener() {
                     @Override
@@ -1356,6 +1538,671 @@ public final class DriggySettingsActivity extends Activity {
                 parent.addView(row);
             }
         }
+
+        // Полный каталог всех существующих значков («какие есть»)
+        List<BadgeHook.BadgeDef> catalog = BadgeHook.catalogBadges(this);
+        int catCount = catalog.size();
+        addSectionHeader(parent, "Все значки Driggy (" + catCount + ")");
+        for (int i = 0; i < catCount; i++) {
+            final BadgeHook.BadgeDef badge = catalog.get(i);
+            boolean isOwned = false;
+            for (BadgeHook.BadgeDef mine : myBadges) {
+                if (mine.id.equals(badge.id)) {
+                    isOwned = true;
+                    break;
+                }
+            }
+            boolean shown = isOwned && DriggyConfig.isBadgeVisible(badge.id);
+
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setMinimumHeight(dp(64));
+            row.setPadding(dp(14), dp(12), dp(14), dp(12));
+            row.setBackground(DriggyMd3.groupedCardDrawable(
+                    i, catCount, m3.surfaceContainerLow, m3.outlineVariant, d, outerDp, innerDp));
+
+            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rLp.bottomMargin = (i == catCount - 1) ? dp(8) : dp(3);
+            row.setLayoutParams(rLp);
+
+            FrameLayout iconWrap = new FrameLayout(this);
+            GradientDrawable iconBg = new GradientDrawable();
+            iconBg.setColor(isOwned ? m3.secondaryContainer : m3.surfaceContainer);
+            iconBg.setCornerRadius(dp(m3.expressive ? 16 : 12));
+            iconWrap.setBackground(iconBg);
+            Bitmap bmp = BadgeHook.loadBadgeBitmap(this, badge, dp(34));
+            ImageView iv = new ImageView(this);
+            iv.setImageBitmap(bmp);
+            iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            FrameLayout.LayoutParams ivLp = new FrameLayout.LayoutParams(dp(32), dp(32));
+            ivLp.gravity = Gravity.CENTER;
+            iconWrap.addView(iv, ivLp);
+            row.addView(iconWrap, new LinearLayout.LayoutParams(dp(42), dp(42)));
+
+            LinearLayout textCol = new LinearLayout(this);
+            textCol.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout.LayoutParams colLp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            colLp.leftMargin = dp(12);
+            colLp.rightMargin = dp(8);
+
+            TextView tvTitle = new TextView(this);
+            tvTitle.setText(badge.title);
+            tvTitle.setTextColor(m3.onSurface);
+            tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+            tvTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            textCol.addView(tvTitle);
+
+            TextView tvDesc = new TextView(this);
+            tvDesc.setText((badge.text == null || badge.text.trim().isEmpty())
+                    ? ("ID: " + badge.id)
+                    : badge.text);
+            tvDesc.setTextColor(m3.onSurfaceVariant);
+            tvDesc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            tvDesc.setMaxLines(2);
+            tvDesc.setEllipsize(TextUtils.TruncateAt.END);
+            tvDesc.setPadding(0, dp(2), 0, 0);
+            textCol.addView(tvDesc);
+            row.addView(textCol, colLp);
+
+            TextView tag = new TextView(this);
+            String tagLabel = isOwned ? (shown ? "Выдан" : "Скрыт") : "Не выдан";
+            tag.setText(tagLabel);
+            tag.setTextColor(shown ? m3.onPrimaryContainer : m3.onSurfaceVariant);
+            tag.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            tag.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            tag.setPadding(dp(10), dp(5), dp(10), dp(5));
+            GradientDrawable tagBg = new GradientDrawable();
+            tagBg.setColor(shown ? m3.primaryContainer : m3.surfaceContainer);
+            tagBg.setCornerRadius(dp(m3.expressive ? 999 : 10));
+            tag.setBackground(tagBg);
+            row.addView(tag);
+
+            row.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    DriggyMd3.showBadgeDetailsDialog(DriggySettingsActivity.this, badge);
+                }
+            });
+            DriggyMd3.attachPressMotion(row);
+            parent.addView(row);
+        }
+    }
+
+    // ------------------- Эксклюзивная админка (только для UID администратора)
+
+    private void buildAdminPage(LinearLayout parent) {
+        final BadgeHook.SeenProfile self = BadgeHook.readCurrentAccount();
+        if (!BadgeHook.isAdminAccount(self)) {
+            currentPage = PAGE_PROFILE;
+            buildProfilePage(parent);
+            return;
+        }
+        if (adminTargetUid.isEmpty()) {
+            adminTargetUid = self.uid;
+        }
+
+        final String secret = DriggyConfig.adminSecret();
+        if (!secret.isEmpty() && !adminAutoFetchStarted) {
+            adminAutoFetchStarted = true;
+            loadAdminUserBadges(adminTargetUid, false);
+            loadAdminOwners(false);
+        }
+
+        addSectionHeader(parent, "Доступ администратора");
+        LinearLayout keyCard = makeSectionCard();
+
+        TextView tvKeyInfo = new TextView(this);
+        tvKeyInfo.setText(secret.isEmpty()
+                ? "Введите Bearer-ключ ADMIN_SECRET с вашего ПК (Driggy/neon-backend/.env.secrets). Ключ хранится только в приватных настройках этого телефона и не вшивается в APK."
+                : ("Ключ сохранён на устройстве (" + secret.length() + " симв.) • управление БД Neon и облачным снимком активно."));
+        tvKeyInfo.setTextColor(secret.isEmpty() ? m3.onSurfaceVariant : m3.onSurface);
+        tvKeyInfo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        tvKeyInfo.setLineSpacing(0f, 1.25f);
+        tvKeyInfo.setPadding(0, 0, 0, dp(12));
+        keyCard.addView(tvKeyInfo);
+
+        LinearLayout keyBtns = new LinearLayout(this);
+        keyBtns.setOrientation(LinearLayout.HORIZONTAL);
+        TextView setKeyBtn = DriggyMd3.makeFilledButton(
+                this,
+                m3,
+                secret.isEmpty() ? "Ввести ключ" : "Сменить ключ",
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        openAdminSecretDialog();
+                    }
+                }
+        );
+        LinearLayout.LayoutParams kLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        if (!secret.isEmpty()) kLp.rightMargin = dp(8);
+        keyBtns.addView(setKeyBtn, kLp);
+
+        if (!secret.isEmpty()) {
+            TextView clearKeyBtn = DriggyMd3.makeOutlinedButton(this, m3, "Удалить ключ", new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    DriggyConfig.setAdminSecret("");
+                    adminTargetLoaded = false;
+                    adminTargetBadgeIds.clear();
+                    adminTargetStatus = "";
+                    adminOwnersLoaded = false;
+                    adminOwners.clear();
+                    adminAutoFetchStarted = false;
+                    rebuildUi(false, null, 0);
+                    DriggyMd3.showOverlaySnackbar(DriggySettingsActivity.this, "Ключ удалён с устройства", null, null);
+                }
+            });
+            keyBtns.addView(clearKeyBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        keyCard.addView(keyBtns);
+        parent.addView(keyCard);
+
+        addSectionHeader(parent, "Выдача и снятие значков по UID");
+        LinearLayout targetCard = makeSectionCard();
+
+        TextView tvUidLbl = new TextView(this);
+        tvUidLbl.setText("Числовой UID пользователя TikTok:");
+        tvUidLbl.setTextColor(m3.onSurfaceVariant);
+        tvUidLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        tvUidLbl.setPadding(0, 0, 0, dp(6));
+        targetCard.addView(tvUidLbl);
+
+        final EditText uidInput = new EditText(this);
+        uidInput.setInputType(InputType.TYPE_CLASS_NUMBER);
+        uidInput.setHint("Например: 7703223534797898774");
+        uidInput.setText(adminTargetUid);
+        uidInput.setTextColor(m3.onSurface);
+        uidInput.setHintTextColor(m3.onSurfaceVariant);
+        uidInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        uidInput.setMinimumHeight(dp(48));
+        uidInput.setPadding(dp(14), dp(10), dp(14), dp(10));
+        GradientDrawable inBg = new GradientDrawable();
+        inBg.setColor(m3.surfaceContainer);
+        inBg.setCornerRadius(dp(m3.expressive ? 16 : 12));
+        inBg.setStroke(Math.max(1, dp(1)), m3.outline);
+        uidInput.setBackground(inBg);
+        targetCard.addView(uidInput);
+
+        LinearLayout quickRow = new LinearLayout(this);
+        quickRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams qRowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        qRowLp.topMargin = dp(10);
+
+        TextView selfBtn = DriggyMd3.makeTonalButton(this, m3, "Мой UID", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                adminTargetUid = self.uid;
+                uidInput.setText(self.uid);
+                loadAdminUserBadges(self.uid, true);
+            }
+        });
+        LinearLayout.LayoutParams qb1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        qb1.rightMargin = dp(8);
+        quickRow.addView(selfBtn, qb1);
+
+        TextView pickBtn = DriggyMd3.makeTonalButton(this, m3, "Из недавних", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openAdminRecentUidSheet(uidInput);
+            }
+        });
+        quickRow.addView(pickBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        targetCard.addView(quickRow, qRowLp);
+
+        TextView queryBtn = DriggyMd3.makeFilledButton(this, m3, "Проверить значки в базе Neon", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String val = uidInput.getText().toString().trim();
+                adminTargetUid = val;
+                loadAdminUserBadges(val, true);
+            }
+        });
+        LinearLayout.LayoutParams qBtnLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        qBtnLp.topMargin = dp(8);
+        targetCard.addView(queryBtn, qBtnLp);
+
+        TextView tvStatus = new TextView(this);
+        String statusText;
+        if (!adminTargetStatus.isEmpty()) {
+            statusText = adminTargetStatus;
+        } else if (secret.isEmpty()) {
+            statusText = "Укажите ключ выше, чтобы проверять и изменять значки в базе Neon.";
+        } else {
+            statusText = "Нажмите «Проверить» или сразу выберите действие «Выдать» / «Снять» ниже.";
+        }
+        tvStatus.setText(statusText);
+        tvStatus.setTextColor(adminTargetLoaded ? m3.primary : m3.onSurfaceVariant);
+        tvStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        tvStatus.setPadding(0, dp(10), 0, 0);
+        targetCard.addView(tvStatus);
+        parent.addView(targetCard);
+
+        List<BadgeHook.BadgeDef> catalog = BadgeHook.catalogBadges(this);
+        List<BadgeHook.BadgeDef> cachedForTarget = BadgeHook.badgesForUid(this, adminTargetUid);
+        float d = density();
+        float outerDp = m3.expressive ? 22f : 14f;
+        float innerDp = m3.expressive ? 6f : 2f;
+        int catCount = catalog.size();
+
+        addSectionHeader(parent, "Значки для UID " + (adminTargetUid.isEmpty() ? "—" : adminTargetUid));
+        for (int i = 0; i < catCount; i++) {
+            final BadgeHook.BadgeDef badge = catalog.get(i);
+            boolean assigned;
+            if (adminTargetLoaded) {
+                assigned = adminTargetBadgeIds.contains(badge.id);
+            } else {
+                assigned = false;
+                for (BadgeHook.BadgeDef cDef : cachedForTarget) {
+                    if (cDef.id.equals(badge.id)) {
+                        assigned = true;
+                        break;
+                    }
+                }
+            }
+
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setMinimumHeight(dp(68));
+            row.setPadding(dp(14), dp(12), dp(14), dp(12));
+            row.setBackground(DriggyMd3.groupedCardDrawable(
+                    i, catCount, m3.surfaceContainerLow, m3.outlineVariant, d, outerDp, innerDp));
+
+            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rLp.bottomMargin = (i == catCount - 1) ? dp(8) : dp(3);
+            row.setLayoutParams(rLp);
+
+            FrameLayout iconWrap = new FrameLayout(this);
+            GradientDrawable iconBg = new GradientDrawable();
+            iconBg.setColor(assigned ? m3.primaryContainer : m3.surfaceContainer);
+            iconBg.setCornerRadius(dp(m3.expressive ? 16 : 12));
+            iconWrap.setBackground(iconBg);
+            Bitmap bmp = BadgeHook.loadBadgeBitmap(this, badge, dp(34));
+            ImageView iv = new ImageView(this);
+            iv.setImageBitmap(bmp);
+            iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            FrameLayout.LayoutParams ivLp = new FrameLayout.LayoutParams(dp(32), dp(32));
+            ivLp.gravity = Gravity.CENTER;
+            iconWrap.addView(iv, ivLp);
+            row.addView(iconWrap, new LinearLayout.LayoutParams(dp(42), dp(42)));
+
+            LinearLayout col = new LinearLayout(this);
+            col.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            cLp.leftMargin = dp(12);
+            cLp.rightMargin = dp(10);
+
+            TextView tvTitle = new TextView(this);
+            tvTitle.setText(badge.title);
+            tvTitle.setTextColor(m3.onSurface);
+            tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+            tvTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            col.addView(tvTitle);
+
+            TextView tvSub = new TextView(this);
+            tvSub.setText("id: " + badge.id + "  •  " + (assigned ? "Выдан пользователю" : "Не выдан"));
+            tvSub.setTextColor(assigned ? m3.primary : m3.onSurfaceVariant);
+            tvSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            tvSub.setPadding(0, dp(2), 0, 0);
+            col.addView(tvSub);
+            row.addView(col, cLp);
+
+            final boolean shouldGrant = !assigned;
+            TextView actionBtn = makePillButton(
+                    shouldGrant ? "Выдать" : "Снять",
+                    shouldGrant ? m3.primary : m3.surfaceContainerHigh,
+                    shouldGrant ? m3.onPrimary : m3.onSurface
+            );
+            actionBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    String uidVal = uidInput.getText().toString().trim();
+                    adminTargetUid = uidVal;
+                    mutateAdminBadge(uidVal, badge, shouldGrant);
+                }
+            });
+            row.addView(actionBtn);
+            parent.addView(row);
+        }
+
+        addSectionHeader(parent, "Владельцы значков в базе Neon");
+        LinearLayout ownersCard = makeSectionCard();
+        TextView refreshOwnersBtn = DriggyMd3.makeTonalButton(
+                this,
+                m3,
+                adminOwnersLoaded ? "Обновить список владельцев" : "Загрузить всех владельцев из БД",
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        loadAdminOwners(true);
+                    }
+                }
+        );
+        ownersCard.addView(refreshOwnersBtn);
+
+        if (adminOwnersLoaded) {
+            TextView countInfo = new TextView(this);
+            countInfo.setText("Найдено записей: " + adminOwners.size() + " (нажмите на UID, чтобы управлять его значками)");
+            countInfo.setTextColor(m3.onSurfaceVariant);
+            countInfo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            countInfo.setPadding(0, dp(10), 0, dp(6));
+            ownersCard.addView(countInfo);
+
+            int showMax = Math.min(adminOwners.size(), 40);
+            for (int i = 0; i < showMax; i++) {
+                final BadgeSyncClient.AdminOwnerEntry owner = adminOwners.get(i);
+                LinearLayout oRow = new LinearLayout(this);
+                oRow.setOrientation(LinearLayout.HORIZONTAL);
+                oRow.setGravity(Gravity.CENTER_VERTICAL);
+                oRow.setMinimumHeight(dp(52));
+                oRow.setPadding(dp(12), dp(8), dp(12), dp(8));
+                GradientDrawable oBg = new GradientDrawable();
+                oBg.setColor(owner.uid.equals(adminTargetUid) ? m3.primaryContainer : m3.surfaceContainer);
+                oBg.setCornerRadius(dp(m3.expressive ? 16 : 10));
+                oRow.setBackground(oBg);
+                LinearLayout.LayoutParams oLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                oLp.topMargin = dp(6);
+                oRow.setLayoutParams(oLp);
+
+                LinearLayout oCol = new LinearLayout(this);
+                oCol.setOrientation(LinearLayout.VERTICAL);
+
+                TextView tvOwnerUid = new TextView(this);
+                tvOwnerUid.setText("UID: " + owner.uid + (owner.uid.equals(self.uid) ? " (вы)" : ""));
+                tvOwnerUid.setTextColor(owner.uid.equals(adminTargetUid) ? m3.onPrimaryContainer : m3.onSurface);
+                tvOwnerUid.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+                tvOwnerUid.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+                oCol.addView(tvOwnerUid);
+
+                TextView tvOwnerBadges = new TextView(this);
+                tvOwnerBadges.setText(TextUtils.join(", ", owner.badgeIds));
+                tvOwnerBadges.setTextColor(owner.uid.equals(adminTargetUid) ? m3.onPrimaryContainer : m3.onSurfaceVariant);
+                tvOwnerBadges.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+                oCol.addView(tvOwnerBadges);
+
+                oRow.addView(oCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                TextView pickLabel = new TextView(this);
+                pickLabel.setText("Выбрать \u203A");
+                pickLabel.setTextColor(m3.primary);
+                pickLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                oRow.addView(pickLabel);
+
+                oRow.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        adminTargetUid = owner.uid;
+                        loadAdminUserBadges(owner.uid, true);
+                    }
+                });
+                ownersCard.addView(oRow);
+            }
+        }
+        parent.addView(ownersCard);
+    }
+
+    private void loadAdminUserBadges(final String uid, final boolean showToastFeedback) {
+        final String secret = DriggyConfig.adminSecret();
+        if (secret.isEmpty()) {
+            adminTargetStatus = "Сначала введите ключ администратора.";
+            if (showToastFeedback) {
+                DriggyMd3.showOverlaySnackbar(this, adminTargetStatus, null, null);
+                rebuildUi(false, null, 0);
+            }
+            return;
+        }
+        adminTargetStatus = "Загрузка значков UID " + uid + "...";
+        BadgeSyncClient.fetchAdminUserBadgesAsync(this, uid, secret, new BadgeSyncClient.AdminUserCallback() {
+            @Override
+            public void onResult(
+                    final boolean ok,
+                    final int httpCode,
+                    final List<String> badgeIds,
+                    final List<BadgeHook.BadgeDef> catalog,
+                    final String message
+            ) {
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (isFinishing() || isDestroyed()) return;
+                        if (ok) {
+                            adminTargetLoaded = true;
+                            adminTargetBadgeIds.clear();
+                            adminTargetBadgeIds.addAll(badgeIds);
+                            adminTargetStatus = "БД Neon (UID " + uid + "): выдано значков " + badgeIds.size();
+                        } else {
+                            adminTargetLoaded = false;
+                            adminTargetStatus = message;
+                        }
+                        if (currentPage == PAGE_ADMIN) {
+                            rebuildUi(false, null, 0);
+                        }
+                        if (showToastFeedback) {
+                            DriggyMd3.showOverlaySnackbar(DriggySettingsActivity.this, message, null, null);
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    private void loadAdminOwners(final boolean showToastFeedback) {
+        final String secret = DriggyConfig.adminSecret();
+        if (secret.isEmpty()) {
+            if (showToastFeedback) {
+                DriggyMd3.showOverlaySnackbar(this, "Сначала введите ключ администратора", null, null);
+            }
+            return;
+        }
+        BadgeSyncClient.fetchAdminOwnersAsync(this, secret, new BadgeSyncClient.AdminOwnersCallback() {
+            @Override
+            public void onResult(
+                    final boolean ok,
+                    final int httpCode,
+                    final List<BadgeSyncClient.AdminOwnerEntry> owners,
+                    final String message
+            ) {
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (isFinishing() || isDestroyed()) return;
+                        if (ok) {
+                            adminOwners.clear();
+                            adminOwners.addAll(owners);
+                            adminOwnersLoaded = true;
+                            if (currentPage == PAGE_ADMIN) {
+                                rebuildUi(false, null, 0);
+                            }
+                        }
+                        if (showToastFeedback) {
+                            DriggyMd3.showOverlaySnackbar(DriggySettingsActivity.this, message, null, null);
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    private void mutateAdminBadge(final String uid, final BadgeHook.BadgeDef badge, final boolean grant) {
+        final String secret = DriggyConfig.adminSecret();
+        if (secret.isEmpty()) {
+            DriggyMd3.showOverlaySnackbar(this, "Сначала введите ключ администратора", "Ввести", new Runnable() {
+                @Override
+                public void run() {
+                    openAdminSecretDialog();
+                }
+            });
+            return;
+        }
+        DriggyMd3.showOverlaySnackbar(
+                this,
+                grant ? ("Выдаём «" + badge.title + "»...") : ("Снимаем «" + badge.title + "»..."),
+                null, null
+        );
+        BadgeSyncClient.mutateAdminBadgeAsync(this, uid, badge.id, grant, secret, new BadgeSyncClient.AdminMutateCallback() {
+            @Override
+            public void onResult(final boolean ok, final int httpCode, final String action, final String message) {
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (isFinishing() || isDestroyed()) return;
+                        if (ok) {
+                            adminTargetLoaded = true;
+                            if (grant) {
+                                if (!adminTargetBadgeIds.contains(badge.id)) {
+                                    adminTargetBadgeIds.add(badge.id);
+                                }
+                            } else {
+                                adminTargetBadgeIds.remove(badge.id);
+                            }
+                            loadAdminUserBadges(uid, false);
+                            if (adminOwnersLoaded) {
+                                loadAdminOwners(false);
+                            }
+                            if (currentPage == PAGE_ADMIN) {
+                                rebuildUi(false, null, 0);
+                            }
+                        }
+                        DriggyMd3.showOverlaySnackbar(DriggySettingsActivity.this, message, null, null);
+                    }
+                });
+            }
+        });
+    }
+
+    private void openAdminSecretDialog() {
+        final EditText input = new EditText(this);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        input.setHint("Вставьте ADMIN_SECRET");
+        input.setText(DriggyConfig.adminSecret());
+        input.setTextColor(m3.onSurface);
+        input.setHintTextColor(m3.onSurfaceVariant);
+        input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        input.setMinimumHeight(dp(48));
+        input.setPadding(dp(14), dp(12), dp(14), dp(12));
+        GradientDrawable inBg = new GradientDrawable();
+        inBg.setColor(m3.surfaceContainer);
+        inBg.setCornerRadius(dp(m3.expressive ? 16 : 12));
+        inBg.setStroke(Math.max(1, dp(1)), m3.outline);
+        input.setBackground(inBg);
+
+        DriggyMd3.showM3Dialog(
+                this,
+                m3,
+                null,
+                "Ключ администратора Neon",
+                "Возьмите значение ADMIN_SECRET из локального файла Driggy/neon-backend/.env.secrets на ПК. Ключ сохраняется только в памяти этого приложения.",
+                input,
+                "Сохранить",
+                new DriggyMd3.OnDialogClickListener() {
+                    @Override
+                    public boolean onClick(Dialog dialog) {
+                        String raw = input.getText().toString().trim();
+                        if (raw.isEmpty()) {
+                            DriggyMd3.showOverlaySnackbar(
+                                    DriggySettingsActivity.this,
+                                    "Ключ не может быть пустым",
+                                    null, null
+                            );
+                            return false;
+                        }
+                        DriggyConfig.setAdminSecret(raw);
+                        adminAutoFetchStarted = false;
+                        rebuildUi(false, null, 0);
+                        DriggyMd3.showOverlaySnackbar(
+                                DriggySettingsActivity.this,
+                                "Ключ администратора сохранён на устройстве",
+                                null, null
+                        );
+                        return true;
+                    }
+                },
+                "Отмена",
+                null
+        );
+    }
+
+    private void openAdminRecentUidSheet(final EditText targetInput) {
+        LinearLayout sheetBody = new LinearLayout(this);
+        sheetBody.setOrientation(LinearLayout.VERTICAL);
+        final Dialog[] sheetRef = new Dialog[1];
+
+        List<BadgeHook.SeenProfile> recent = BadgeHook.recentViewedProfiles();
+        BadgeHook.SeenProfile self = BadgeHook.readCurrentAccount();
+        List<BadgeHook.SeenProfile> merged = new ArrayList<BadgeHook.SeenProfile>();
+        if (self != null) merged.add(self);
+        for (BadgeHook.SeenProfile sp : recent) {
+            if (self == null || !self.uid.equals(sp.uid)) merged.add(sp);
+        }
+
+        if (merged.isEmpty()) {
+            TextView tvEmpty = new TextView(this);
+            tvEmpty.setText("Откройте любой профиль, ленту или комментарии в TikTok, чтобы UID появились в списке.");
+            tvEmpty.setTextColor(m3.onSurfaceVariant);
+            tvEmpty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+            tvEmpty.setPadding(0, 0, 0, dp(10));
+            sheetBody.addView(tvEmpty);
+        } else {
+            int limit = Math.min(merged.size(), 10);
+            for (int i = 0; i < limit; i++) {
+                final BadgeHook.SeenProfile prof = merged.get(i);
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.VERTICAL);
+                row.setMinimumHeight(dp(52));
+                row.setPadding(dp(12), dp(10), dp(12), dp(10));
+                GradientDrawable bg = new GradientDrawable();
+                bg.setColor(m3.surfaceContainer);
+                bg.setCornerRadius(dp(m3.expressive ? 16 : 12));
+                row.setBackground(bg);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                lp.bottomMargin = dp(8);
+                row.setLayoutParams(lp);
+
+                String title = !prof.handle.isEmpty()
+                        ? ("@" + prof.handle + (!prof.nickname.isEmpty() ? (" · " + prof.nickname) : ""))
+                        : (!prof.nickname.isEmpty() ? prof.nickname : "Профиль TikTok");
+                TextView tvName = new TextView(this);
+                tvName.setText(title);
+                tvName.setTextColor(m3.onSurface);
+                tvName.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+                tvName.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+                row.addView(tvName);
+
+                TextView tvUid = new TextView(this);
+                tvUid.setText("UID: " + prof.uid);
+                tvUid.setTextColor(m3.onSurfaceVariant);
+                tvUid.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+                row.addView(tvUid);
+
+                row.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        adminTargetUid = prof.uid;
+                        targetInput.setText(prof.uid);
+                        if (sheetRef[0] != null) sheetRef[0].dismiss();
+                        loadAdminUserBadges(prof.uid, true);
+                    }
+                });
+                sheetBody.addView(row);
+            }
+        }
+
+        TextView close = DriggyMd3.makeFilledButton(this, m3, "Закрыть", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (sheetRef[0] != null) sheetRef[0].dismiss();
+            }
+        });
+        sheetBody.addView(close);
+        sheetRef[0] = DriggyMd3.showM3BottomSheet(this, m3, "Выбрать недавний UID", sheetBody);
     }
 
     // ------------------- Подраздел 6: О приложении Driggy

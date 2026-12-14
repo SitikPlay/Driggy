@@ -15,7 +15,7 @@
 - **Видео, плеер, репост комментариев и лента:** скачивание без водяного знака, снятие запрета на сохранение, постоянная шкала перемотки, закрепление 2x (порог 72 dp), тихий старт, отключение двойного лайка, фильтрация рекламы, LIVE, фото, коротких клипов, репостов, авто-дубляжа и TikTok Shop, а также очистка трекинга ссылок, копирование и **репост комментариев** (`tt_comment_repost` + диалог Driggy).
 - **ИИ-разметка рекламы («Сообщить о рекламе»):** кнопка в самом начале меню «Поделиться» вырезает выбранный фрагмент ролика (`от ... до ... сек` на устройстве через `MediaExtractor`/`MediaMuxer`) и отправляет в встроенный Neon Function (`/v1/ads/report`), где клип сохраняется в Neon Object Storage и размечается Gemini (API-ключ хранится строго на сервере Neon).
 - **Вход через Google всегда активен:** `GoogleAuthFallbackPatch` работает автоматически без отдельного переключателя, обычный вход TikTok (логин/почта/телефон + пароль) не затрагивается.
-- **Профиль и значки (Neon Postgres):** экран **«Профиль»** показывает текущий вошедший аккаунт TikTok, ваш UID и выданные именно вам значки с автоматической синхронизацией `ETag` со встроенного Neon API (сравнение по SHA-256 выполняется строго локально на устройстве).
+- **Профиль, настройка значков и отображение везде (Neon Postgres):** экран **«Профиль и значки»** показывает текущий вошедший аккаунт TikTok, ваш UID, полный каталог значков Driggy и персональные настройки отображения (включение/скрытие каждого значка, выбор **главного** значка #1 рядом с ником и отображение значков в профиле, ленте, комментариях, чатах и LIVE). Для UID администратора (`ADMIN_UID_SHA256`) открывается встроенная **«Панель администратора»** с выдачей и снятием значков по UID через `Bearer`-ключ, вводимый только на устройстве.
 
 ---
 
@@ -27,7 +27,7 @@
 | :--- | :--- | :--- | :--- |
 | Главный экран настроек («Регион», «Профиль», разделы) | [`01-settings-main-light.png`](docs/screenshots/01-settings-main-light.png) | [`02-settings-main-dark.png`](docs/screenshots/02-settings-main-dark.png) | Карточки настроек M3 Expressive и строки навигации от 48dp |
 | Выбор региона с поиском (230 стран) | [`03-region-picker-light.png`](docs/screenshots/03-region-picker-light.png) | [`04-region-picker-dark.png`](docs/screenshots/04-region-picker-dark.png) | Полноэкранный список `DriggyRegionActivity` с поиском по стране, ISO, MCC/MNC |
-| Раздел «Профиль и значки» | [`05-badges-list-light.png`](docs/screenshots/05-badges-list-light.png) | [`06-badges-list-dark.png`](docs/screenshots/06-badges-list-dark.png) | Карточка текущего UID/аккаунта и выданные значки (синхронизация с Neon через Vercel-релей) |
+| Раздел «Профиль и значки» | [`05-badges-list-light.png`](docs/screenshots/05-badges-list-light.png) | [`06-badges-list-dark.png`](docs/screenshots/06-badges-list-dark.png) | Карточка текущего UID/аккаунта, настройка значков, выбор главного и полный каталог |
 | Диалог значка (Material 3 Dialog) | [`07-badge-dialog-light.png`](docs/screenshots/07-badge-dialog-light.png) | [`08-badge-dialog-dark.png`](docs/screenshots/08-badge-dialog-dark.png) | Крупная иконка 64×64/128×128, название, описание и акцентная Filled-кнопка «Закрыть» |
 | Раздел «О приложении» и лицензия | [`11-about-light.png`](docs/screenshots/11-about-light.png) | [`12-about-dark.png`](docs/screenshots/12-about-dark.png) | Версия сборки, проверка релизов GitHub, открытые стандарты (ISO/ITU) и условия GPL-3.0 |
 
@@ -81,7 +81,7 @@ cd C:\path\to\Driggy
 
 Основной сервер значков и ИИ-разметки работает на **Neon Functions + Neon Postgres + Neon Object Storage** ([`neon-backend/`](neon-backend/README.md)), а для стабильного доступа из РФ без VPN перед ним развёрнут лёгкий прокси [`relay-proxy/`](relay-proxy/README.md) (`https://driggy-api.vercel.app`). При необходимости можно также развернуть альтернативный read-only API значков на **Cloudflare Workers + Neon** из [`badge-api/`](badge-api/README.md):
 1. Клиент загружает публичный snapshot значков (`GET /v1/badges/snapshot`) с `ETag` не чаще заданного в [`DriggyConfig.java`](extension/src/main/java/dev/driggy/tiktok/DriggyConfig.java) интервала (по умолчанию `30` минут), кэширует на устройстве и ищет совпадения **строго локально по `SHA-256(uid)`**, не отправляя просматриваемые профили и свои данные в сеть.
-2. Оффлайн-иконки (`64×64` SVG и `128×128` PNG) лежат в [`config/badge_icons/`](config/badge_icons/) (`tester`, `developer`, `supporter`, `early_user`) и упаковываются в `assets/driggy_badges/`. Если API недоступен, клиент работает по локальному кэшу и [`config/badges.json`](config/badges.json) без падений.
+2. Оффлайн-иконки (`64×64` SVG и `128×128` PNG) лежат в [`config/badge_icons/`](config/badge_icons/) (`admin`, `tester`, `developer`, `supporter`, `early_user`) и упаковываются в `assets/driggy_badges/`. Если API недоступен, клиент работает по локальному кэшу и [`config/badges.json`](config/badges.json) без падений.
 3. Инструкция по развёртыванию базы в Neon, деплою `neon-backend` / `relay-proxy` и админ-выдаче значков находится в [`neon-backend/README.md`](neon-backend/README.md), [`relay-proxy/README.md`](relay-proxy/README.md) и [`badge-api/README.md`](badge-api/README.md).
 
 ---

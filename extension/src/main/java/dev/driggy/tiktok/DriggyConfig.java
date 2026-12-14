@@ -15,8 +15,11 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.Locale;
 import java.util.Properties;
+import java.util.Set;
 
 /**
  * Локальная конфигурация всех функций Driggy внутри TikTok.
@@ -49,6 +52,11 @@ public final class DriggyConfig {
     public static final String KEY_GOOGLE_AUTH_FALLBACK = "google_auth_fallback";
     public static final String KEY_BADGE_API_URL = "badge_api_url";
     public static final String KEY_BADGE_SYNC_MINUTES = "badge_sync_minutes";
+    public static final String KEY_BADGES_ENABLED = "badges_enabled";
+    public static final String KEY_PRIMARY_BADGE = "primary_badge_id";
+    public static final String KEY_HIDDEN_BADGES = "hidden_badge_ids";
+    public static final String KEY_LAST_SELF_UID = "last_self_uid";
+    public static final String KEY_ADMIN_SECRET = "admin_api_secret";
     public static final String KEY_UI_THEME_MODE = "ui_theme_mode";
     public static final String KEY_ACCENT_MODE = "accent_mode";
     public static final String KEY_ACCENT_COLOR = "accent_color";
@@ -125,6 +133,9 @@ public final class DriggyConfig {
     private static volatile Boolean cachedCommentRepost;
     private static volatile Boolean cachedReportAdShare;
     private static volatile Integer cachedFocusLimitMin;
+    private static volatile Boolean cachedBadgesEnabled;
+    private static volatile String cachedPrimaryBadgeId;
+    private static volatile Set<String> cachedHiddenBadges;
 
     private DriggyConfig() {}
 
@@ -163,6 +174,7 @@ public final class DriggyConfig {
             ed.putBoolean(KEY_GOOGLE_AUTH_FALLBACK, true);
             ed.putString(KEY_BADGE_API_URL, DEFAULT_BADGE_API_URL);
             ed.putInt(KEY_BADGE_SYNC_MINUTES, DEFAULT_BADGE_SYNC_MINUTES);
+            ed.putBoolean(KEY_BADGES_ENABLED, true);
             ed.putInt(KEY_UI_THEME_MODE, THEME_MATERIAL_YOU);
             ed.putInt(KEY_ACCENT_MODE, Build.VERSION.SDK_INT >= 31 ? ACCENT_MODE_MATERIAL_YOU : ACCENT_MODE_CUSTOM);
             ed.putInt(KEY_ACCENT_COLOR, DEFAULT_ACCENT);
@@ -442,7 +454,120 @@ public final class DriggyConfig {
     }
 
     public static boolean badgesEnabled() {
-        return true;
+        return readCachedBool(cachedBadgesEnabled, KEY_BADGES_ENABLED, true, new BoolConsumer() {
+            @Override
+            public void accept(Boolean val) {
+                cachedBadgesEnabled = val;
+            }
+        });
+    }
+
+    public static void setBadgesEnabled(boolean enabled) {
+        setBool(KEY_BADGES_ENABLED, enabled);
+    }
+
+    public static String primaryBadgeId() {
+        String known = cachedPrimaryBadgeId;
+        if (known != null) return known;
+        SharedPreferences sp = prefs();
+        String raw = sp != null ? sp.getString(KEY_PRIMARY_BADGE, "") : "";
+        String clean = raw == null ? "" : raw.trim();
+        cachedPrimaryBadgeId = clean;
+        return clean;
+    }
+
+    public static void setPrimaryBadgeId(String badgeId) {
+        String clean = badgeId == null ? "" : badgeId.trim();
+        SharedPreferences sp = prefs();
+        if (sp != null) {
+            if (clean.isEmpty()) {
+                sp.edit().remove(KEY_PRIMARY_BADGE).apply();
+            } else {
+                sp.edit().putString(KEY_PRIMARY_BADGE, clean).apply();
+            }
+        }
+        cachedPrimaryBadgeId = clean;
+    }
+
+    public static Set<String> hiddenBadgeIds() {
+        Set<String> known = cachedHiddenBadges;
+        if (known != null) return known;
+        SharedPreferences sp = prefs();
+        String raw = sp != null ? sp.getString(KEY_HIDDEN_BADGES, "") : "";
+        Set<String> parsed = new HashSet<String>();
+        if (raw != null && !raw.trim().isEmpty()) {
+            for (String part : raw.split(",")) {
+                String clean = part.trim();
+                if (!clean.isEmpty()) parsed.add(clean);
+            }
+        }
+        Set<String> unmod = Collections.unmodifiableSet(parsed);
+        cachedHiddenBadges = unmod;
+        return unmod;
+    }
+
+    public static boolean isBadgeVisible(String badgeId) {
+        if (badgeId == null || badgeId.trim().isEmpty()) return true;
+        return !hiddenBadgeIds().contains(badgeId.trim());
+    }
+
+    public static void setBadgeVisible(String badgeId, boolean visible) {
+        if (badgeId == null) return;
+        String clean = badgeId.trim();
+        if (clean.isEmpty()) return;
+        Set<String> updated = new HashSet<String>(hiddenBadgeIds());
+        if (visible) {
+            updated.remove(clean);
+        } else {
+            updated.add(clean);
+            if (clean.equals(primaryBadgeId())) {
+                setPrimaryBadgeId("");
+            }
+        }
+        StringBuilder joined = new StringBuilder();
+        for (String id : updated) {
+            if (joined.length() > 0) joined.append(',');
+            joined.append(id);
+        }
+        SharedPreferences sp = prefs();
+        if (sp != null) {
+            sp.edit().putString(KEY_HIDDEN_BADGES, joined.toString()).apply();
+        }
+        cachedHiddenBadges = Collections.unmodifiableSet(updated);
+    }
+
+    public static String lastSelfUid() {
+        SharedPreferences sp = prefs();
+        String raw = sp != null ? sp.getString(KEY_LAST_SELF_UID, "") : "";
+        return raw == null ? "" : raw.trim();
+    }
+
+    public static void rememberSelfUid(String uid) {
+        if (uid == null) return;
+        String clean = uid.trim();
+        if (clean.isEmpty()) return;
+        SharedPreferences sp = prefs();
+        if (sp != null && !clean.equals(sp.getString(KEY_LAST_SELF_UID, ""))) {
+            sp.edit().putString(KEY_LAST_SELF_UID, clean).apply();
+        }
+    }
+
+    public static String adminSecret() {
+        SharedPreferences sp = prefs();
+        String raw = sp != null ? sp.getString(KEY_ADMIN_SECRET, "") : "";
+        return raw == null ? "" : raw.trim();
+    }
+
+    public static void setAdminSecret(String secret) {
+        String clean = secret == null ? "" : secret.trim();
+        SharedPreferences sp = prefs();
+        if (sp != null) {
+            if (clean.isEmpty()) {
+                sp.edit().remove(KEY_ADMIN_SECRET).apply();
+            } else {
+                sp.edit().putString(KEY_ADMIN_SECRET, clean).apply();
+            }
+        }
     }
 
     public static void setBool(String key, boolean value) {
@@ -507,6 +632,9 @@ public final class DriggyConfig {
         cachedCommentRepost = null;
         cachedReportAdShare = null;
         cachedFocusLimitMin = null;
+        cachedBadgesEnabled = null;
+        cachedPrimaryBadgeId = null;
+        cachedHiddenBadges = null;
     }
 
     private static Properties loadPropertiesFile(Context context) {

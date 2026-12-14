@@ -112,3 +112,28 @@ test("relay handles Vercel __driggy_path rewrite and preserves query parameters"
   assert.equal(seenUrl, "https://example.invalid/v1/badges/prefix?p=be4d");
   assert.equal(res.statusCode, 200);
 });
+
+test("relay forwards authenticated admin badge user and owners routes", async () => {
+  let seenUrl = "";
+  let seenAuth = "";
+  const req = Readable.from([]);
+  req.url = "/v1/admin/badges/user?uid=7703223534797898774";
+  req.method = "GET";
+  req.headers = { authorization: "Bearer test-admin-secret" };
+  const res = makeMockRes();
+
+  await forwardNodeHttp(req, res, {
+    upstreamUrl: "https://example.invalid",
+    fetchImpl: async (url, init) => {
+      seenUrl = url;
+      seenAuth = init.headers.authorization || "";
+      return new Response(JSON.stringify({ ok: true, uid: "7703223534797898774", badges: ["admin"] }), {
+        status: 200,
+      });
+    },
+  });
+
+  assert.equal(seenUrl, "https://example.invalid/v1/admin/badges/user?uid=7703223534797898774");
+  assert.equal(seenAuth, "Bearer test-admin-secret");
+  assert.equal(res.statusCode, 200);
+});
