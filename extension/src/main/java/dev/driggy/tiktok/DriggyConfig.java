@@ -61,6 +61,9 @@ public final class DriggyConfig {
     public static final String KEY_BADGES_ENABLED = "badges_enabled";
     public static final String KEY_PRIMARY_BADGE = "primary_badge_id";
     public static final String KEY_HIDDEN_BADGES = "hidden_badge_ids";
+    private static final String KEY_BADGE_PREFS_LOCAL_TS = "badge_prefs_local_ts";
+    private static final String KEY_BADGE_PREFS_DIRTY = "badge_prefs_dirty";
+    private static final String KEY_BADGE_PREFS_OWNER_UID = "badge_prefs_owner_uid";
     public static final String KEY_LAST_SELF_UID = "last_self_uid";
     private static final String KEY_EARLY_USER_UNLOCKED_UIDS = "early_user_unlocked_uids";
     private static final String KEY_EARLY_USER_SYNCED_UIDS = "early_user_synced_uids";
@@ -540,7 +543,12 @@ public final class DriggyConfig {
     }
 
     public static void setBadgesEnabled(boolean enabled) {
-        setBool(KEY_BADGES_ENABLED, enabled);
+        SharedPreferences sp = prefs();
+        if (sp != null) {
+            sp.edit().putBoolean(KEY_BADGES_ENABLED, enabled).apply();
+        }
+        cachedBadgesEnabled = Boolean.valueOf(enabled);
+        markBadgePrefsModifiedLocally();
     }
 
     public static String primaryBadgeId() {
@@ -557,13 +565,16 @@ public final class DriggyConfig {
         String clean = badgeId == null ? "" : badgeId.trim();
         SharedPreferences sp = prefs();
         if (sp != null) {
+            SharedPreferences.Editor ed = sp.edit();
             if (clean.isEmpty()) {
-                sp.edit().remove(KEY_PRIMARY_BADGE).apply();
+                ed.remove(KEY_PRIMARY_BADGE);
             } else {
-                sp.edit().putString(KEY_PRIMARY_BADGE, clean).apply();
+                ed.putString(KEY_PRIMARY_BADGE, clean);
             }
+            ed.apply();
         }
         cachedPrimaryBadgeId = clean;
+        markBadgePrefsModifiedLocally();
     }
 
     public static Set<String> hiddenBadgeIds() {
@@ -593,24 +604,136 @@ public final class DriggyConfig {
         String clean = badgeId.trim();
         if (clean.isEmpty()) return;
         Set<String> updated = new HashSet<String>(hiddenBadgeIds());
+        boolean clearPrimary = false;
         if (visible) {
             updated.remove(clean);
         } else {
             updated.add(clean);
             if (clean.equals(primaryBadgeId())) {
-                setPrimaryBadgeId("");
+                clearPrimary = true;
             }
-        }
-        StringBuilder joined = new StringBuilder();
-        for (String id : updated) {
-            if (joined.length() > 0) joined.append(',');
-            joined.append(id);
         }
         SharedPreferences sp = prefs();
         if (sp != null) {
-            sp.edit().putString(KEY_HIDDEN_BADGES, joined.toString()).apply();
+            SharedPreferences.Editor ed = sp.edit().putString(KEY_HIDDEN_BADGES, joinCsv(updated));
+            if (clearPrimary) {
+                ed.remove(KEY_PRIMARY_BADGE);
+            }
+            ed.apply();
+        }
+        if (clearPrimary) {
+            cachedPrimaryBadgeId = "";
         }
         cachedHiddenBadges = Collections.unmodifiableSet(updated);
+        markBadgePrefsModifiedLocally();
+    }
+
+    public static long badgePrefsLocalTimestampMs() {
+        SharedPreferences sp = prefs();
+        return sp != null ? sp.getLong(KEY_BADGE_PREFS_LOCAL_TS, 0L) : 0L;
+    }
+
+    public static boolean badgePrefsDirty() {
+        SharedPreferences sp = prefs();
+        return sp != null && sp.getBoolean(KEY_BADGE_PREFS_DIRTY, false);
+    }
+
+    public static String badgePrefsOwnerUid() {
+        SharedPreferences sp = prefs();
+        String raw = sp != null ? sp.getString(KEY_BADGE_PREFS_OWNER_UID, "") : "";
+        return raw == null ? "" : raw.trim();
+    }
+
+    private static void markBadgePrefsModifiedLocally() {
+        SharedPreferences sp = prefs();
+        String uid = BadgeHook.currentUidForActions();
+        String cleanUid = uid == null ? "" : uid.trim();
+        if (sp != null) {
+            SharedPreferences.Editor ed = sp.edit()
+                    .putBoolean(KEY_BADGE_PREFS_DIRTY, true)
+                    .putLong(KEY_BADGE_PREFS_LOCAL_TS, System.currentTimeMillis());
+            if (cleanUid.matches("^\\d{4,32}$")) {
+                ed.putString(KEY_BADGE_PREFS_OWNER_UID, cleanUid);
+            }
+            ed.apply();
+        }
+        BadgeHook.refreshTrackedViews();
+        Context ctx = AppContext.get();
+        if (ctx != null && cleanUid.matches("^\\d{4,32}$")) {
+            BadgeSyncClient.pushBadgePrefsAsync(ctx, cleanUid);
+        }
+    }
+
+    public static void markBadgePrefsSynced(String uid, long serverUpdatedAtMs) {
+        SharedPreferences sp = prefs();
+        if (sp == null) return;
+        String cleanUid = uid == null ? "" : uid.trim();
+        long prev = sp.getLong(KEY_BADGE_PREFS_LOCAL_TS, 0L);
+        long nextTs = serverUpdatedAtMs > 0L ? serverUpdatedAtMs : prev;
+        SharedPreferences.Editor ed = sp.edit()
+                .putBoolean(KEY_BADGE_PREFS_DIRTY, false)
+                .putLong(KEY_BADGE_PREFS_LOCAL_TS, nextTs);
+        if (cleanUid.matches("^\\d{4,32}$")) {
+            ed.putString(KEY_BADGE_PREFS_OWNER_UID, cleanUid);
+        }
+        ed.apply();
+    }
+
+    public static synchronized boolean applyServerBadgeDisplayPrefs(
+            String uid,
+            boolean enabled,
+            String primaryId,
+            Set<String> hiddenIds,
+            long serverUpdatedAtMs
+    ) {
+        if (uid == null) return false;
+        String cleanUid = uid.trim();
+        if (!cleanUid.matches("^\\d{4,32}$")) return false;
+        String cleanPrimary = primaryId == null ? "" : primaryId.trim();
+        Set<String> cleanHidden = hiddenIds == null
+                ? Collections.<String>emptySet()
+                : new HashSet<String>(hiddenIds);
+        if (!cleanPrimary.isEmpty()) {
+            cleanHidden.remove(cleanPrimary);
+        }
+        Set<String> unmodHidden = Collections.unmodifiableSet(new HashSet<String>(cleanHidden));
+
+        String ownerUid = badgePrefsOwnerUid();
+        boolean sameAccount = ownerUid.isEmpty() || ownerUid.equals(cleanUid);
+        if (sameAccount && badgePrefsDirty()) {
+            return false;
+        }
+        long localTs = sameAccount ? badgePrefsLocalTimestampMs() : 0L;
+        if (localTs > 0L && (serverUpdatedAtMs <= 0L || serverUpdatedAtMs <= localTs)) {
+            return false;
+        }
+
+        boolean changed = badgesEnabled() != enabled
+                || !primaryBadgeId().equals(cleanPrimary)
+                || !hiddenBadgeIds().equals(unmodHidden);
+
+        SharedPreferences sp = prefs();
+        if (sp != null) {
+            SharedPreferences.Editor ed = sp.edit()
+                    .putBoolean(KEY_BADGES_ENABLED, enabled)
+                    .putString(KEY_HIDDEN_BADGES, joinCsv(unmodHidden))
+                    .putBoolean(KEY_BADGE_PREFS_DIRTY, false)
+                    .putLong(KEY_BADGE_PREFS_LOCAL_TS, serverUpdatedAtMs > 0L ? serverUpdatedAtMs : System.currentTimeMillis())
+                    .putString(KEY_BADGE_PREFS_OWNER_UID, cleanUid);
+            if (cleanPrimary.isEmpty()) {
+                ed.remove(KEY_PRIMARY_BADGE);
+            } else {
+                ed.putString(KEY_PRIMARY_BADGE, cleanPrimary);
+            }
+            ed.apply();
+        }
+        cachedBadgesEnabled = Boolean.valueOf(enabled);
+        cachedPrimaryBadgeId = cleanPrimary;
+        cachedHiddenBadges = unmodHidden;
+        if (changed) {
+            BadgeHook.refreshTrackedViews();
+        }
+        return changed;
     }
 
     public static String lastSelfUid() {
@@ -624,8 +747,29 @@ public final class DriggyConfig {
         String clean = uid.trim();
         if (clean.isEmpty()) return;
         SharedPreferences sp = prefs();
-        if (sp != null && !clean.equals(sp.getString(KEY_LAST_SELF_UID, ""))) {
-            sp.edit().putString(KEY_LAST_SELF_UID, clean).apply();
+        if (sp != null) {
+            SharedPreferences.Editor ed = sp.edit();
+            boolean changed = false;
+            if (!clean.equals(sp.getString(KEY_LAST_SELF_UID, ""))) {
+                ed.putString(KEY_LAST_SELF_UID, clean);
+                changed = true;
+            }
+            String prevOwner = badgePrefsOwnerUid();
+            if (prevOwner.isEmpty()) {
+                ed.putString(KEY_BADGE_PREFS_OWNER_UID, clean);
+                changed = true;
+            } else if (!prevOwner.equals(clean) && !badgePrefsDirty()) {
+                ed.putString(KEY_BADGE_PREFS_OWNER_UID, clean)
+                        .putLong(KEY_BADGE_PREFS_LOCAL_TS, 0L)
+                        .putBoolean(KEY_BADGES_ENABLED, true)
+                        .remove(KEY_PRIMARY_BADGE)
+                        .remove(KEY_HIDDEN_BADGES);
+                cachedBadgesEnabled = Boolean.TRUE;
+                cachedPrimaryBadgeId = "";
+                cachedHiddenBadges = Collections.emptySet();
+                changed = true;
+            }
+            if (changed) ed.apply();
         }
         ensureSelfEarlyUserEligible(clean);
     }

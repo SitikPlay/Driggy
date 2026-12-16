@@ -32,6 +32,17 @@ CREATE INDEX IF NOT EXISTS idx_user_badges_uid_sha256
 CREATE INDEX IF NOT EXISTS idx_user_badges_badge_id
     ON user_badges (badge_id);
 
+CREATE TABLE IF NOT EXISTS user_badge_prefs (
+    uid TEXT PRIMARY KEY CHECK (uid ~ '^[0-9]{4,32}$'),
+    badges_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    primary_badge_id TEXT NOT NULL DEFAULT '' CHECK (primary_badge_id = '' OR primary_badge_id ~ '^[a-z0-9_]{2,40}$'),
+    hidden_badge_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_badge_prefs_uid_sha256
+    ON user_badge_prefs (driggy_uid_sha256(uid) text_pattern_ops);
+
 -- Каталог значков по умолчанию (названия файлов иконок строго совпадают с полем icon)
 INSERT INTO badges (id, name, description, icon, sort_order) VALUES
     (

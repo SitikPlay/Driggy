@@ -82,6 +82,90 @@ async function groupOwnersBySha256(rows) {
   return ordered;
 }
 
+function normalizePrefRecord(row) {
+  let hiddenRaw = [];
+  if (Array.isArray(row?.hidden_badge_ids)) {
+    hiddenRaw = row.hidden_badge_ids;
+  } else if (typeof row?.hidden_badge_ids === 'string') {
+    try {
+      const parsed = JSON.parse(row.hidden_badge_ids);
+      if (Array.isArray(parsed)) hiddenRaw = parsed;
+    } catch {
+      hiddenRaw = [];
+    }
+  }
+  const hiddenSet = new Set();
+  for (const item of hiddenRaw) {
+    const id = String(item ?? '').trim();
+    if (VALID_BADGE_ID_RE.test(id)) hiddenSet.add(id);
+    if (hiddenSet.size >= 50) break;
+  }
+  const rawPrimary = String(row?.primary_badge_id ?? '').trim();
+  const primary = VALID_BADGE_ID_RE.test(rawPrimary) ? rawPrimary : '';
+  if (primary) hiddenSet.delete(primary);
+  const updatedMsRaw = Number(row?.updated_at_ms ?? 0);
+  const updatedAtMs = Number.isFinite(updatedMsRaw) && updatedMsRaw > 0 ? Math.round(updatedMsRaw) : 0;
+  return {
+    badges_enabled: row?.badges_enabled !== false,
+    primary_badge_id: primary,
+    hidden_badge_ids: Array.from(hiddenSet).sort(),
+    updated_at_ms: updatedAtMs,
+  };
+}
+
+async function groupPrefsBySha256(rows) {
+  const byHash = Object.create(null);
+  for (const row of rows || []) {
+    const uid = String(row.uid ?? '').trim();
+    const precomputed = String(row.uid_sha256 ?? '').trim().toLowerCase();
+    if (!uid && !precomputed) continue;
+    const hash = precomputed || (await sha256Hex(uid));
+    byHash[hash] = normalizePrefRecord(row);
+  }
+  const ordered = {};
+  for (const h of Object.keys(byHash).sort()) {
+    ordered[h] = byHash[h];
+  }
+  return ordered;
+}
+
+function isMissingBadgePrefsTableError(err) {
+  const code = err && typeof err === 'object' && 'code' in err ? String(err.code) : '';
+  const msg = err instanceof Error ? err.message : String(err);
+  return code === '42P01' || /relation .*user_badge_prefs.* does not exist/i.test(msg);
+}
+
+async function fetchPrefsSafely(sql, prefix = '') {
+  try {
+    const rows = prefix
+      ? await sql`
+          SELECT
+            driggy_uid_sha256(uid) AS uid_sha256,
+            badges_enabled,
+            primary_badge_id,
+            hidden_badge_ids,
+            FLOOR(EXTRACT(EPOCH FROM updated_at) * 1000)::bigint AS updated_at_ms
+          FROM user_badge_prefs
+          WHERE driggy_uid_sha256(uid) LIKE (${prefix} || '%')
+        `
+      : await sql`
+          SELECT
+            uid,
+            badges_enabled,
+            primary_badge_id,
+            hidden_badge_ids,
+            FLOOR(EXTRACT(EPOCH FROM updated_at) * 1000)::bigint AS updated_at_ms
+          FROM user_badge_prefs
+        `;
+    return await groupPrefsBySha256(rows);
+  } catch (err) {
+    if (isMissingBadgePrefsTableError(err)) {
+      return {};
+    }
+    throw err;
+  }
+}
+
 async function handlePublicSnapshot(request, sql) {
   const badgeRows = await sql`
     SELECT id, name, description, icon, sort_order
@@ -97,7 +181,8 @@ async function handlePublicSnapshot(request, sql) {
 
   const badges = normalizeBadges(badgeRows);
   const owners = await groupOwnersBySha256(ownerRows);
-  const canonicalPayload = JSON.stringify({ badges, owners });
+  const prefs = await fetchPrefsSafely(sql);
+  const canonicalPayload = JSON.stringify({ badges, owners, prefs });
   const versionHash = await sha256Hex(canonicalPayload);
   const etag = `"${versionHash.slice(0, 24)}"`;
 
@@ -118,6 +203,7 @@ async function handlePublicSnapshot(request, sql) {
       hash_scheme: 'sha256-uid-v1',
       badges,
       owners,
+      prefs,
     },
     200,
     {
@@ -153,7 +239,8 @@ async function handlePublicPrefix(request, url, sql) {
 
   const badges = normalizeBadges(badgeRows);
   const owners = await groupOwnersBySha256(ownerRows);
-  const etag = `"${(await sha256Hex(JSON.stringify({ prefix, badges, owners }))).slice(0, 24)}"`;
+  const prefs = await fetchPrefsSafely(sql, prefix);
+  const etag = `"${(await sha256Hex(JSON.stringify({ prefix, badges, owners, prefs }))).slice(0, 24)}"`;
 
   const ifNoneMatch = request.headers.get('If-None-Match');
   if (ifNoneMatch && ifNoneMatch.replace(/^W\//, '').trim() === etag) {
@@ -172,6 +259,7 @@ async function handlePublicPrefix(request, url, sql) {
       hash_scheme: 'sha256-uid-v1',
       badges,
       owners,
+      prefs,
     },
     200,
     {
@@ -302,6 +390,105 @@ async function handleClaimEarlyUser(request, env, sql) {
   );
 }
 
+async function handleGetBadgePrefs(url, sql) {
+  const uid = String(url.searchParams.get('uid') ?? '').trim();
+  if (!VALID_UID_RE.test(uid)) {
+    return jsonResponse({ error: 'Некорректный числовой TikTok UID (ожидается 4..32 цифры).' }, 400);
+  }
+  try {
+    const rows = await sql`
+      SELECT
+        badges_enabled,
+        primary_badge_id,
+        hidden_badge_ids,
+        FLOOR(EXTRACT(EPOCH FROM updated_at) * 1000)::bigint AS updated_at_ms
+      FROM user_badge_prefs
+      WHERE uid = ${uid}
+      LIMIT 1
+    `;
+    const found = rows.length > 0;
+    const prefs = found
+      ? normalizePrefRecord(rows[0])
+      : { badges_enabled: true, primary_badge_id: '', hidden_badge_ids: [], updated_at_ms: 0 };
+    return jsonResponse(
+      { ok: true, found, uid_sha256: await sha256Hex(uid), prefs },
+      200,
+      { 'Cache-Control': 'no-store' },
+    );
+  } catch (err) {
+    if (isMissingBadgePrefsTableError(err)) {
+      return jsonResponse(
+        {
+          ok: true,
+          found: false,
+          uid_sha256: await sha256Hex(uid),
+          prefs: { badges_enabled: true, primary_badge_id: '', hidden_badge_ids: [], updated_at_ms: 0 },
+        },
+        200,
+        { 'Cache-Control': 'no-store' },
+      );
+    }
+    throw err;
+  }
+}
+
+async function handlePostBadgePrefs(request, env, sql) {
+  let payload;
+  try {
+    payload = await request.json();
+  } catch {
+    return jsonResponse({ error: 'Некорректный JSON' }, 400);
+  }
+
+  const uid = String(payload?.uid ?? '').trim();
+  if (!VALID_UID_RE.test(uid)) {
+    return jsonResponse({ error: 'Некорректный числовой TikTok UID (ожидается 4..32 цифры).' }, 400);
+  }
+
+  const badgesEnabled = typeof payload?.badges_enabled === 'boolean' ? payload.badges_enabled : true;
+  const primaryBadgeId = typeof payload?.primary_badge_id === 'string' ? payload.primary_badge_id.trim() : '';
+  if (primaryBadgeId && !VALID_BADGE_ID_RE.test(primaryBadgeId)) {
+    return jsonResponse({ error: 'Некорректный primary_badge_id.' }, 400);
+  }
+  const hiddenSet = new Set();
+  if (Array.isArray(payload?.hidden_badge_ids)) {
+    for (const item of payload.hidden_badge_ids) {
+      const id = typeof item === 'string' ? item.trim() : '';
+      if (VALID_BADGE_ID_RE.test(id)) hiddenSet.add(id);
+      if (hiddenSet.size >= 50) break;
+    }
+  }
+  if (primaryBadgeId) hiddenSet.delete(primaryBadgeId);
+  const hiddenListJson = JSON.stringify(Array.from(hiddenSet).sort());
+
+  const rows = await sql`
+    INSERT INTO user_badge_prefs (uid, badges_enabled, primary_badge_id, hidden_badge_ids, updated_at)
+    VALUES (${uid}, ${badgesEnabled}, ${primaryBadgeId}, ${hiddenListJson}::jsonb, NOW())
+    ON CONFLICT (uid) DO UPDATE SET
+      badges_enabled = EXCLUDED.badges_enabled,
+      primary_badge_id = EXCLUDED.primary_badge_id,
+      hidden_badge_ids = EXCLUDED.hidden_badge_ids,
+      updated_at = NOW()
+    RETURNING
+      badges_enabled,
+      primary_badge_id,
+      hidden_badge_ids,
+      FLOOR(EXTRACT(EPOCH FROM updated_at) * 1000)::bigint AS updated_at_ms
+  `;
+  const fallbackRow = {
+    badges_enabled: badgesEnabled,
+    primary_badge_id: primaryBadgeId,
+    hidden_badge_ids: JSON.parse(hiddenListJson),
+    updated_at_ms: typeof env?.__NOW_MS === 'number' ? env.__NOW_MS : Date.now(),
+  };
+  const prefs = normalizePrefRecord(rows[0] || fallbackRow);
+  return jsonResponse(
+    { ok: true, uid_sha256: await sha256Hex(uid), prefs },
+    200,
+    { 'Cache-Control': 'no-store' },
+  );
+}
+
 async function createNeonSql(env) {
   const dbUrl = env && typeof env.DATABASE_URL === 'string' ? env.DATABASE_URL.trim() : '';
   if (!dbUrl) {
@@ -332,6 +519,14 @@ export async function handleRequest(request, env, customSql = null) {
 
   if (request.method === 'POST' && url.pathname === '/v1/badges/early-user') {
     return await handleClaimEarlyUser(request, env, sql);
+  }
+
+  if (request.method === 'GET' && url.pathname === '/v1/badges/prefs') {
+    return await handleGetBadgePrefs(url, sql);
+  }
+
+  if (request.method === 'POST' && url.pathname === '/v1/badges/prefs') {
+    return await handlePostBadgePrefs(request, env, sql);
   }
 
   if (request.method === 'POST' && url.pathname === '/v1/admin/badges/grant') {

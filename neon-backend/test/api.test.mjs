@@ -26,6 +26,7 @@ function makeMemoryDeps(opts = {}) {
     },
   ];
   const owners = [{ uid: "7703223534797898774", badge_id: "tester" }];
+  const badgePrefs = new Map();
   const adSamples = [];
   const uploadedClips = new Map();
 
@@ -93,6 +94,36 @@ function makeMemoryDeps(opts = {}) {
           }
         }
         return { rows: [] };
+      }
+      if (q.includes("FROM user_badge_prefs")) {
+        if (q.includes("WHERE uid = $1")) {
+          const uid = String(params[0] || "").trim();
+          const row = badgePrefs.get(uid);
+          return { rows: row ? [row] : [] };
+        }
+        if (q.includes("WHERE driggy_uid_sha256(")) {
+          const prefix = String(params[0] || "").toLowerCase();
+          const rows = [];
+          for (const [uid, row] of badgePrefs.entries()) {
+            const h = sha256Hex(uid);
+            if (h.startsWith(prefix)) rows.push({ uid_sha256: h, ...row });
+          }
+          return { rows };
+        }
+        return {
+          rows: Array.from(badgePrefs.entries()).map(([uid, row]) => ({ uid, ...row })),
+        };
+      }
+      if (q.startsWith("INSERT INTO user_badge_prefs")) {
+        const uid = String(params[0] || "").trim();
+        const row = {
+          badges_enabled: params[1] !== false,
+          primary_badge_id: String(params[2] || ""),
+          hidden_badge_ids: JSON.parse(String(params[3] || "[]")),
+          updated_at_ms: deps.nowMs ? deps.nowMs() : Date.now(),
+        };
+        badgePrefs.set(uid, row);
+        return { rows: [row] };
       }
       if (q.startsWith("INSERT INTO ad_samples")) {
         const id = adSamples.length + 1;
@@ -543,4 +574,57 @@ test("ads auto-analyze sanitizes non-finite duration_ms without propagating NaN"
   assert.equal(res.status, 200);
   const json = await res.json();
   assert.equal(json.ok, true);
+});
+
+test("badge display prefs persist per UID on server and appear hashed in snapshot and prefix", async () => {
+  const { deps } = makeMemoryDeps();
+  let clockMs = 1_797_400_000_000;
+  deps.nowMs = () => clockMs;
+
+  const emptyGet = await handleRequest(
+    new Request("https://fn.example/v1/badges/prefs?uid=7703223534797898774"),
+    deps,
+  );
+  assert.equal(emptyGet.status, 200);
+  const emptyJson = await emptyGet.json();
+  assert.equal(emptyJson.found, false);
+  assert.equal(emptyJson.prefs.badges_enabled, true);
+  assert.equal(emptyJson.prefs.primary_badge_id, "");
+
+  const postRes = await handleRequest(
+    new Request("https://fn.example/v1/badges/prefs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        uid: "7703223534797898774",
+        badges_enabled: false,
+        primary_badge_id: "developer",
+        hidden_badge_ids: ["tester", "developer", "bad!!slug"],
+      }),
+    }),
+    deps,
+  );
+  assert.equal(postRes.status, 200);
+  const postJson = await postRes.json();
+  assert.equal(postJson.ok, true);
+  assert.equal(postJson.prefs.badges_enabled, false);
+  assert.equal(postJson.prefs.primary_badge_id, "developer");
+  assert.deepEqual(postJson.prefs.hidden_badge_ids, ["tester"]);
+  assert.equal(postJson.prefs.updated_at_ms, clockMs);
+
+  const expectedHash = sha256Hex("7703223534797898774");
+  const snapRes = await handleRequest(new Request("https://fn.example/v1/badges/snapshot"), deps);
+  assert.equal(snapRes.status, 200);
+  const snapJson = await snapRes.json();
+  assert.equal(snapJson.prefs[expectedHash].badges_enabled, false);
+  assert.equal(snapJson.prefs[expectedHash].primary_badge_id, "developer");
+  assert.deepEqual(snapJson.prefs[expectedHash].hidden_badge_ids, ["tester"]);
+
+  const prefRes = await handleRequest(
+    new Request(`https://fn.example/v1/badges/prefix?p=${expectedHash.slice(0, 4)}`),
+    deps,
+  );
+  assert.equal(prefRes.status, 200);
+  const prefJson = await prefRes.json();
+  assert.deepEqual(prefJson.prefs[expectedHash], postJson.prefs);
 });

@@ -20,6 +20,9 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.text.Editable;
 import android.text.Layout;
 import android.text.SpannableStringBuilder;
@@ -51,12 +54,14 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -115,23 +120,100 @@ public final class BadgeHook {
         }
     }
 
+    static final class UserBadgePref {
+        final boolean badgesEnabled;
+        final String primaryBadgeId;
+        final Set<String> hiddenBadgeIds;
+        final long updatedAtMs;
+
+        UserBadgePref(boolean badgesEnabled, String primaryBadgeId, Set<String> hiddenBadgeIds, long updatedAtMs) {
+            this.badgesEnabled = badgesEnabled;
+            this.primaryBadgeId = primaryBadgeId == null ? "" : primaryBadgeId;
+            this.hiddenBadgeIds = hiddenBadgeIds == null
+                    ? Collections.<String>emptySet()
+                    : Collections.unmodifiableSet(hiddenBadgeIds);
+            this.updatedAtMs = updatedAtMs;
+        }
+    }
+
     private static final class SnapshotState {
         final List<BadgeDef> list;
         final Map<String, List<BadgeDef>> byUidHash;
+        final Map<String, UserBadgePref> prefsByUidHash;
 
-        SnapshotState(List<BadgeDef> list, Map<String, List<BadgeDef>> byUidHash) {
+        SnapshotState(
+                List<BadgeDef> list,
+                Map<String, List<BadgeDef>> byUidHash,
+                Map<String, UserBadgePref> prefsByUidHash
+        ) {
             this.list = list;
             this.byUidHash = byUidHash;
+            this.prefsByUidHash = prefsByUidHash;
+        }
+    }
+
+    private static final class DecoratedHint {
+        final String cleanText;
+        final String fullText;
+        final String uid;
+        final long uptimeMs;
+
+        DecoratedHint(String cleanText, String fullText, String uid, long uptimeMs) {
+            this.cleanText = cleanText;
+            this.fullText = fullText;
+            this.uid = uid;
+            this.uptimeMs = uptimeMs;
+        }
+    }
+
+    private static final class BoundBadgeMeta {
+        final String uid;
+        final CharSequence cleanBase;
+        final String cleanPlain;
+        final int insertOffset;
+        final TextView.BufferType bufferType;
+
+        BoundBadgeMeta(
+                String uid,
+                CharSequence cleanBase,
+                String cleanPlain,
+                int insertOffset,
+                TextView.BufferType bufferType
+        ) {
+            this.uid = uid;
+            this.cleanBase = cleanBase;
+            this.cleanPlain = cleanPlain;
+            this.insertOffset = insertOffset;
+            this.bufferType = bufferType;
         }
     }
 
     private static volatile SnapshotState state = new SnapshotState(
             Collections.<BadgeDef>emptyList(),
-            Collections.<String, List<BadgeDef>>emptyMap()
+            Collections.<String, List<BadgeDef>>emptyMap(),
+            Collections.<String, UserBadgePref>emptyMap()
     );
     private static volatile boolean loaded;
     private static volatile String cachedSelfUid = "";
     private static volatile long lastSelfProbeMs;
+    private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
+    private static final ThreadLocal<DecoratedHint> LAST_DECORATED = new ThreadLocal<DecoratedHint>();
+    private static final ThreadLocal<Boolean> REFRESHING_LIVE_VIEWS = new ThreadLocal<Boolean>();
+    private static final Map<String, String> RECENT_DECORATED_BY_TEXT = Collections.synchronizedMap(
+            new LinkedHashMap<String, String>(256, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+                    return size() > 512;
+                }
+            }
+    );
+    private static final Map<TextView, BoundBadgeMeta> TRACKED_VIEWS = new WeakHashMap<TextView, BoundBadgeMeta>();
+    private static final Runnable REFRESH_TRACKED_RUNNABLE = new Runnable() {
+        @Override
+        public void run() {
+            refreshTrackedViewsOnUiThread();
+        }
+    };
     private static final Map<String, Bitmap> iconCache = new HashMap<String, Bitmap>();
     private static final ConcurrentHashMap<String, Object> methodCache =
             new ConcurrentHashMap<String, Object>();
@@ -188,19 +270,17 @@ public final class BadgeHook {
         long apkUpdatedAt = readApkLastUpdateTime(context);
         long cacheTs = BadgeSyncClient.cacheLastModifiedMs(context);
         if (cacheTs > 0L && apkUpdatedAt > 0L && cacheTs <= apkUpdatedAt) {
-            BadgeSyncClient.clearStaleCache(context);
-            cacheTs = 0L;
+            // Сохраняем кэш владельцев и настроек при обновлении APK, но сразу планируем досинк с сервера.
+            BadgeSyncClient.markPostUpdateResyncNeeded();
         }
 
         SnapshotState cacheState = null;
-        if (cacheTs == 0L || cacheTs > apkUpdatedAt) {
-            try {
-                String cachedJson = BadgeSyncClient.readCachedSnapshot(context);
-                if (cachedJson != null && !cachedJson.trim().isEmpty()) {
-                    cacheState = parseSnapshotJson(cachedJson);
-                }
-            } catch (Throwable ignored) {
+        try {
+            String cachedJson = BadgeSyncClient.readCachedSnapshot(context);
+            if (cachedJson != null && !cachedJson.trim().isEmpty()) {
+                cacheState = parseSnapshotJson(cachedJson);
             }
+        } catch (Throwable ignored) {
         }
 
         SnapshotState next = null;
@@ -216,9 +296,12 @@ public final class BadgeHook {
         if (next != null) {
             state = next;
             Log.i(TAG, "reload source=" + source + " catalog=" + next.list.size()
-                    + " ownersKeys=" + next.byUidHash.size());
+                    + " ownersKeys=" + next.byUidHash.size()
+                    + " prefsKeys=" + next.prefsByUidHash.size());
         }
         loaded = true;
+        applyServerPrefsFromState(state);
+        refreshTrackedViews();
     }
 
     private static SnapshotState mergeWithFallback(SnapshotState primary, SnapshotState fallback) {
@@ -252,7 +335,8 @@ public final class BadgeHook {
         }
         return new SnapshotState(
                 Collections.unmodifiableList(mergedList),
-                Collections.unmodifiableMap(mergedOwners)
+                Collections.unmodifiableMap(mergedOwners),
+                primary.prefsByUidHash
         );
     }
 
@@ -333,9 +417,34 @@ public final class BadgeHook {
                 }
             }
 
+            Map<String, UserBadgePref> prefsMap = new HashMap<String, UserBadgePref>();
+            JSONObject prefsObj = root.optJSONObject("prefs");
+            if (prefsObj != null) {
+                Iterator<String> pKeys = prefsObj.keys();
+                while (pKeys.hasNext()) {
+                    String uidHash = pKeys.next().trim().toLowerCase(Locale.ROOT);
+                    JSONObject pItem = prefsObj.optJSONObject(uidHash);
+                    if (uidHash.isEmpty() || pItem == null) continue;
+                    boolean enabled = pItem.optBoolean("badges_enabled", true);
+                    String primary = pItem.optString("primary_badge_id", "").trim();
+                    Set<String> hidden = new HashSet<String>();
+                    JSONArray hiddenArr = pItem.optJSONArray("hidden_badge_ids");
+                    if (hiddenArr != null) {
+                        for (int h = 0; h < hiddenArr.length(); h++) {
+                            String hid = hiddenArr.optString(h, "").trim();
+                            if (!hid.isEmpty()) hidden.add(hid);
+                        }
+                    }
+                    if (!primary.isEmpty()) hidden.remove(primary);
+                    long updatedAtMs = pItem.optLong("updated_at_ms", 0L);
+                    prefsMap.put(uidHash, new UserBadgePref(enabled, primary, hidden, updatedAtMs));
+                }
+            }
+
             return new SnapshotState(
                     Collections.unmodifiableList(parsedList),
-                    Collections.unmodifiableMap(uidHashMap)
+                    Collections.unmodifiableMap(uidHashMap),
+                    Collections.unmodifiableMap(prefsMap)
             );
         } catch (Throwable ignored) {
             return null;
@@ -422,16 +531,29 @@ public final class BadgeHook {
         }
         String cleanUid = uid.trim();
         String selfUid = resolveSelfUidFast();
-        if (selfUid.isEmpty() || !cleanUid.equals(selfUid)) {
-            return assigned;
+        if (!selfUid.isEmpty() && cleanUid.equals(selfUid)) {
+            return orderVisibleBadges(assigned, DriggyConfig.primaryBadgeId(), DriggyConfig.hiddenBadgeIds());
         }
-        Set<String> hidden = DriggyConfig.hiddenBadgeIds();
-        String primaryId = DriggyConfig.primaryBadgeId();
+        UserBadgePref serverPref = state.prefsByUidHash.get(sha256Hex(cleanUid));
+        if (serverPref != null) {
+            return orderVisibleBadges(assigned, serverPref.primaryBadgeId, serverPref.hiddenBadgeIds);
+        }
+        return assigned;
+    }
+
+    private static List<BadgeDef> orderVisibleBadges(
+            List<BadgeDef> assigned,
+            String primaryId,
+            Set<String> hidden
+    ) {
+        if (assigned == null || assigned.isEmpty()) return Collections.emptyList();
+        Set<String> safeHidden = hidden != null ? hidden : Collections.<String>emptySet();
+        String cleanPrimary = primaryId == null ? "" : primaryId.trim();
         List<BadgeDef> visible = new ArrayList<BadgeDef>(assigned.size());
         BadgeDef primaryDef = null;
         for (BadgeDef def : assigned) {
-            if (hidden.contains(def.id)) continue;
-            if (!primaryId.isEmpty() && primaryId.equals(def.id)) {
+            if (safeHidden.contains(def.id)) continue;
+            if (!cleanPrimary.isEmpty() && cleanPrimary.equals(def.id)) {
                 primaryDef = def;
             } else {
                 visible.add(def);
@@ -441,6 +563,29 @@ public final class BadgeHook {
             visible.add(0, primaryDef);
         }
         return Collections.unmodifiableList(visible);
+    }
+
+    public static void applyServerPrefsFromCurrentState() {
+        applyServerPrefsFromState(state);
+    }
+
+    private static void applyServerPrefsFromState(SnapshotState snap) {
+        if (snap == null || snap.prefsByUidHash.isEmpty()) return;
+        String selfUid = cachedSelfUid;
+        if (selfUid == null || selfUid.isEmpty()) {
+            selfUid = DriggyConfig.lastSelfUid();
+        }
+        if (selfUid == null || selfUid.trim().isEmpty()) return;
+        String cleanUid = selfUid.trim();
+        UserBadgePref pref = snap.prefsByUidHash.get(sha256Hex(cleanUid));
+        if (pref == null) return;
+        DriggyConfig.applyServerBadgeDisplayPrefs(
+                cleanUid,
+                pref.badgesEnabled,
+                pref.primaryBadgeId,
+                pref.hiddenBadgeIds,
+                pref.updatedAtMs
+        );
     }
 
     public static boolean isAdminUid(String uid) {
@@ -712,9 +857,13 @@ public final class BadgeHook {
             }
             cachedSelfUid = uid;
             DriggyConfig.rememberSelfUid(uid);
+            applyServerPrefsFromState(state);
             Context appCtx = AppContext.get();
-            if (appCtx != null && DriggyConfig.isEarlyUserPromoActive() && !DriggyConfig.isEarlyUserSyncedForUid(uid)) {
-                BadgeSyncClient.claimEarlyUserIfDueAsync(appCtx, uid, null);
+            if (appCtx != null) {
+                BadgeSyncClient.syncSelfBadgePrefsOnLoginAsync(appCtx, uid, null);
+                if (DriggyConfig.isEarlyUserPromoActive() && !DriggyConfig.isEarlyUserSyncedForUid(uid)) {
+                    BadgeSyncClient.claimEarlyUserIfDueAsync(appCtx, uid, null);
+                }
             }
             recordProfile(uid, handle, nick);
             return new SeenProfile(uid, handle, nick == null ? "" : nick.trim());
@@ -1238,37 +1387,96 @@ public final class BadgeHook {
     private static String decorateName(String rawName, String uid) {
         if (rawName == null || rawName.isEmpty()) return rawName;
         String clean = stripMarkers(rawName);
-        if (!DriggyConfig.badgesEnabled() || uid == null || uid.trim().isEmpty()) {
-            return clean;
+        String cleanUid = uid != null ? uid.trim() : "";
+        boolean validUid = !cleanUid.isEmpty() && !"0".equals(cleanUid);
+        String result = clean;
+        if (validUid && DriggyConfig.badgesEnabled()) {
+            Context ctx = AppContext.get();
+            List<BadgeDef> assigned = visibleBadgesForUid(ctx, cleanUid);
+            if (!assigned.isEmpty()) {
+                StringBuilder sb = new StringBuilder(clean.length() + assigned.size() * 5 + 1);
+                sb.append(clean);
+                for (BadgeDef def : assigned) {
+                    sb.append(encodeMarker(def.index));
+                }
+                result = sb.toString();
+                RECENT_DECORATED_BY_TEXT.put(result, cleanUid);
+            }
         }
-        Context ctx = AppContext.get();
-        List<BadgeDef> assigned = visibleBadgesForUid(ctx, uid);
-        if (assigned.isEmpty()) {
-            return clean;
+        if (validUid && !clean.isEmpty()) {
+            LAST_DECORATED.set(new DecoratedHint(clean, result, cleanUid, SystemClock.uptimeMillis()));
         }
-        StringBuilder sb = new StringBuilder(clean.length() + assigned.size() * 5 + 1);
-        sb.append(clean);
-        for (BadgeDef def : assigned) {
-            sb.append(encodeMarker(def.index));
-        }
-        return sb.toString();
+        return result;
     }
 
-    // ------------------- Подстановка ImageSpan в TextView / TuxTextView
+    // ------------------- Подстановка ImageSpan в TextView / TuxTextView и живое обновление
+
+    public static void refreshTrackedViews() {
+        if (Boolean.TRUE.equals(REFRESHING_LIVE_VIEWS.get())) return;
+        try {
+            MAIN_HANDLER.removeCallbacks(REFRESH_TRACKED_RUNNABLE);
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                refreshTrackedViewsOnUiThread();
+            } else {
+                MAIN_HANDLER.post(REFRESH_TRACKED_RUNNABLE);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void refreshTrackedViewsOnUiThread() {
+        if (Boolean.TRUE.equals(REFRESHING_LIVE_VIEWS.get())) return;
+        List<Map.Entry<TextView, BoundBadgeMeta>> snapshot;
+        synchronized (TRACKED_VIEWS) {
+            if (TRACKED_VIEWS.isEmpty()) return;
+            snapshot = new ArrayList<Map.Entry<TextView, BoundBadgeMeta>>(TRACKED_VIEWS.entrySet());
+        }
+        for (Map.Entry<TextView, BoundBadgeMeta> entry : snapshot) {
+            TextView tv = entry.getKey();
+            BoundBadgeMeta meta = entry.getValue();
+            if (tv == null || meta == null) continue;
+            if (!tv.isAttachedToWindow()) continue;
+            CharSequence currentText = tv.getText();
+            if (!matchesBoundPlain(currentText, meta.cleanPlain)) {
+                untrackView(tv);
+                continue;
+            }
+            Context viewCtx = tv.getContext() != null ? tv.getContext() : AppContext.get();
+            if (viewCtx != null) preload(viewCtx);
+            List<BadgeDef> nextBadges = visibleBadgesForUid(viewCtx, meta.uid);
+            if (currentMatchesRenderedBadges(currentText, nextBadges)) {
+                continue;
+            }
+            CharSequence rendered = renderForBadges(viewCtx, tv, meta, nextBadges);
+            REFRESHING_LIVE_VIEWS.set(Boolean.TRUE);
+            try {
+                if (meta.bufferType != null) {
+                    tv.setText(rendered, meta.bufferType);
+                } else {
+                    tv.setText(rendered);
+                }
+                tv.invalidate();
+                tv.requestLayout();
+            } catch (Throwable ignored) {
+            } finally {
+                REFRESHING_LIVE_VIEWS.remove();
+            }
+        }
+    }
 
     public static void setText(TextView view, CharSequence text) {
         if (view == null) return;
-        view.setText(processText(view, text));
+        view.setText(processText(view, text, true, TextView.BufferType.NORMAL));
     }
 
     public static void setText(TextView view, CharSequence text, TextView.BufferType type) {
         if (view == null) return;
-        view.setText(processText(view, text), type);
+        view.setText(processText(view, text, true, type), type);
     }
 
     public static void append(TextView view, CharSequence text) {
         if (view == null) return;
-        view.append(processText(view, text));
+        view.append(processText(view, text, false, null));
     }
 
     public static void append(TextView view, CharSequence text, int start, int end) {
@@ -1280,10 +1488,90 @@ public final class BadgeHook {
         int safeStart = Math.max(0, start);
         int safeEnd = Math.min(text.length(), end);
         if (safeStart >= safeEnd) return;
-        view.append(processText(view, text.subSequence(safeStart, safeEnd)));
+        view.append(processText(view, text.subSequence(safeStart, safeEnd), false, null));
     }
 
-    private static CharSequence processText(TextView view, CharSequence text) {
+    private static BoundBadgeMeta getTrackedMeta(TextView view) {
+        if (view == null) return null;
+        synchronized (TRACKED_VIEWS) {
+            return TRACKED_VIEWS.get(view);
+        }
+    }
+
+    private static void trackView(TextView view, BoundBadgeMeta meta) {
+        if (view == null || meta == null) return;
+        synchronized (TRACKED_VIEWS) {
+            TRACKED_VIEWS.put(view, meta);
+        }
+    }
+
+    private static void untrackView(TextView view) {
+        if (view == null) return;
+        synchronized (TRACKED_VIEWS) {
+            TRACKED_VIEWS.remove(view);
+        }
+    }
+
+    private static String resolveUidForMarkedText(String rawMarked, String cleanPlain, TextView view) {
+        String exact = RECENT_DECORATED_BY_TEXT.get(rawMarked);
+        if (exact != null && !exact.isEmpty()) return exact;
+
+        DecoratedHint hint = LAST_DECORATED.get();
+        if (hint != null && (SystemClock.uptimeMillis() - hint.uptimeMs) <= 600L
+                && !hint.cleanText.isEmpty() && cleanPlain.contains(hint.cleanText)) {
+            return hint.uid;
+        }
+
+        String matchedKey = null;
+        String matchedUid = null;
+        synchronized (RECENT_DECORATED_BY_TEXT) {
+            for (Map.Entry<String, String> entry : RECENT_DECORATED_BY_TEXT.entrySet()) {
+                String key = entry.getKey();
+                if (key != null && rawMarked.contains(key)) {
+                    if (matchedKey == null || key.length() > matchedKey.length()) {
+                        matchedKey = key;
+                        matchedUid = entry.getValue();
+                    }
+                }
+            }
+        }
+        if (matchedUid != null) return matchedUid;
+
+        BoundBadgeMeta prev = getTrackedMeta(view);
+        if (prev != null && !prev.uid.isEmpty() && cleanPlain.equals(prev.cleanPlain)) {
+            return prev.uid;
+        }
+        return null;
+    }
+
+    private static CharSequence stripDriggySpans(SpannableStringBuilder ssb) {
+        CenteredBadgeSpan[] badgeSpans = ssb.getSpans(0, ssb.length(), CenteredBadgeSpan.class);
+        for (CenteredBadgeSpan span : badgeSpans) {
+            ssb.removeSpan(span);
+        }
+        BadgeClickableSpan[] clickSpans = ssb.getSpans(0, ssb.length(), BadgeClickableSpan.class);
+        for (BadgeClickableSpan span : clickSpans) {
+            ssb.removeSpan(span);
+        }
+        return ssb;
+    }
+
+    private static CharSequence copyCleanBase(CharSequence text) {
+        if (text instanceof Spanned) {
+            return stripDriggySpans(new SpannableStringBuilder(text));
+        }
+        return text != null ? text.toString() : "";
+    }
+
+    private static CharSequence processText(
+            TextView view,
+            CharSequence text,
+            boolean allowBind,
+            TextView.BufferType bufferType
+    ) {
+        if (Boolean.TRUE.equals(REFRESHING_LIVE_VIEWS.get())) {
+            return text;
+        }
         if (view instanceof EditText) {
             installInputSanitizer(view);
             if (text == null) return null;
@@ -1291,43 +1579,199 @@ public final class BadgeHook {
             String stripped = stripMarkers(raw);
             return stripped.equals(raw) ? text : stripped;
         }
-        if (text == null || text.length() < 5) return text;
+        if (text == null) {
+            if (allowBind && view != null) untrackView(view);
+            return null;
+        }
         String raw = text.toString();
-        if (raw.indexOf(MARKER_HEAD) < 0) return text;
+        boolean hasMarker = raw.indexOf(MARKER_HEAD) >= 0;
+        if (!hasMarker && !allowBind) {
+            return text;
+        }
 
         Context ctx = view != null ? view.getContext() : AppContext.get();
+        if (!hasMarker) {
+            BoundBadgeMeta existing = getTrackedMeta(view);
+            DecoratedHint hint = LAST_DECORATED.get();
+            String matchedUid = null;
+            if (hint != null && (SystemClock.uptimeMillis() - hint.uptimeMs) <= 350L
+                    && raw.equals(hint.cleanText)) {
+                matchedUid = hint.uid;
+                LAST_DECORATED.remove();
+            } else if (existing != null && raw.equals(existing.cleanPlain)) {
+                matchedUid = existing.uid;
+            }
+            if (matchedUid == null || matchedUid.isEmpty()) {
+                untrackView(view);
+                return text;
+            }
+            if (ctx != null) preload(ctx);
+            int offset = existing != null && raw.equals(existing.cleanPlain)
+                    ? existing.insertOffset
+                    : raw.length();
+            BoundBadgeMeta meta = new BoundBadgeMeta(
+                    matchedUid,
+                    copyCleanBase(text),
+                    raw,
+                    offset,
+                    bufferType
+            );
+            trackView(view, meta);
+            List<BadgeDef> live = visibleBadgesForUid(ctx, matchedUid);
+            return live.isEmpty() ? text : renderForBadges(ctx, view, meta, live);
+        }
+
         if (ctx != null) preload(ctx);
         List<BadgeDef> catalog = state.list;
         try {
-            SpannableStringBuilder builder = new SpannableStringBuilder(text);
-            boolean modified = false;
+            SpannableStringBuilder cleanBuilder = new SpannableStringBuilder(text);
+            List<Integer> decodedIndices = new ArrayList<Integer>(4);
+            int firstInsertOffset = -1;
             int i = 0;
-            while (i <= builder.length() - 5) {
-                if (builder.charAt(i) == MARKER_HEAD) {
-                    int idx = decodeMarker(builder, i);
-                    if (idx >= 0 && idx < catalog.size() && DriggyConfig.badgesEnabled()) {
-                        final BadgeDef badge = catalog.get(idx);
-                        // Используем непробельный Object Replacement Character (\uFFFC), чтобы StaticLayout
-                        // не поглощал первый значок как замыкающий пробел при переносе строки.
-                        builder.replace(i, i + 5, "\uFFFC");
-                        boolean adjacent = i > 0 && builder.getSpans(i - 1, i, CenteredBadgeSpan.class).length > 0;
-                        appendBadgeSpan(ctx, view, builder, i, badge, adjacent);
-                        attachBadgeTapHelper(view);
-                        modified = true;
-                        i += 1;
+            while (i < cleanBuilder.length()) {
+                if (cleanBuilder.charAt(i) == MARKER_HEAD) {
+                    int idx = decodeMarker(cleanBuilder, i);
+                    if (idx >= 0) {
+                        if (firstInsertOffset < 0) firstInsertOffset = i;
+                        decodedIndices.add(Integer.valueOf(idx));
+                        cleanBuilder.delete(i, i + 5);
                         continue;
-                    } else if (idx >= -1) {
-                        builder.delete(i, Math.min(i + (idx == -2 ? 1 : 5), builder.length()));
-                        modified = true;
+                    } else if (idx == -1) {
+                        cleanBuilder.delete(i, Math.min(i + 5, cleanBuilder.length()));
+                        continue;
+                    } else {
+                        cleanBuilder.delete(i, i + 1);
                         continue;
                     }
                 }
                 i++;
             }
-            return modified ? builder : text;
+
+            String cleanPlain = cleanBuilder.toString();
+            CharSequence cleanBase = (text instanceof Spanned) ? stripDriggySpans(cleanBuilder) : cleanPlain;
+            int insertOffset = firstInsertOffset >= 0
+                    ? Math.min(firstInsertOffset, cleanPlain.length())
+                    : cleanPlain.length();
+
+            if (allowBind) {
+                String boundUid = resolveUidForMarkedText(raw, cleanPlain, view);
+                if (boundUid != null && !boundUid.isEmpty()) {
+                    DecoratedHint hint = LAST_DECORATED.get();
+                    if (hint != null && !hint.cleanText.isEmpty() && cleanPlain.contains(hint.cleanText)) {
+                        LAST_DECORATED.remove();
+                    }
+                    BoundBadgeMeta meta = new BoundBadgeMeta(
+                            boundUid,
+                            cleanBase,
+                            cleanPlain,
+                            insertOffset,
+                            bufferType
+                    );
+                    trackView(view, meta);
+                    return renderForBadges(ctx, view, meta, visibleBadgesForUid(ctx, boundUid));
+                }
+                untrackView(view);
+            }
+
+            List<BadgeDef> decodedBadges = Collections.emptyList();
+            if (DriggyConfig.badgesEnabled() && !decodedIndices.isEmpty()) {
+                decodedBadges = new ArrayList<BadgeDef>(decodedIndices.size());
+                for (Integer idxObj : decodedIndices) {
+                    int idx = idxObj.intValue();
+                    if (idx >= 0 && idx < catalog.size()) {
+                        decodedBadges.add(catalog.get(idx));
+                    }
+                }
+            }
+            BoundBadgeMeta fallbackMeta = new BoundBadgeMeta("", cleanBase, cleanPlain, insertOffset, bufferType);
+            return renderForBadges(ctx, view, fallbackMeta, decodedBadges);
         } catch (Throwable ignored) {
             return stripMarkers(raw);
         }
+    }
+
+    private static CharSequence renderForBadges(
+            Context ctx,
+            TextView view,
+            BoundBadgeMeta meta,
+            List<BadgeDef> badges
+    ) {
+        if (badges == null || badges.isEmpty()) {
+            return meta.cleanBase instanceof Spanned
+                    ? new SpannableStringBuilder(meta.cleanBase)
+                    : meta.cleanPlain;
+        }
+        SpannableStringBuilder builder = new SpannableStringBuilder(meta.cleanBase);
+        int insertAt = Math.max(0, Math.min(meta.insertOffset, builder.length()));
+        for (int idx = 0; idx < badges.size(); idx++) {
+            BadgeDef badge = badges.get(idx);
+            int pos = insertAt + idx;
+            // Используем непробельный Object Replacement Character (\uFFFC), чтобы StaticLayout
+            // не поглощал первый значок как замыкающий пробел при переносе строки.
+            builder.insert(pos, "\uFFFC");
+            appendBadgeSpan(ctx, view, builder, pos, badge, idx > 0);
+        }
+        attachBadgeTapHelper(view);
+        return builder;
+    }
+
+    private static boolean matchesBoundPlain(CharSequence currentText, String cleanPlain) {
+        if (currentText == null || cleanPlain == null) return false;
+        String raw = currentText.toString();
+        if (!(currentText instanceof Spanned)) {
+            return stripMarkers(raw).equals(cleanPlain);
+        }
+        Spanned spanned = (Spanned) currentText;
+        CenteredBadgeSpan[] badgeSpans = spanned.getSpans(0, spanned.length(), CenteredBadgeSpan.class);
+        if (badgeSpans == null || badgeSpans.length == 0) {
+            return stripMarkers(raw).equals(cleanPlain);
+        }
+        StringBuilder withoutBadges = new StringBuilder(raw.length());
+        int len = raw.length();
+        for (int i = 0; i < len; i++) {
+            boolean coveredByBadge = false;
+            for (CenteredBadgeSpan span : badgeSpans) {
+                int s = spanned.getSpanStart(span);
+                int e = spanned.getSpanEnd(span);
+                if (i >= s && i < e) {
+                    coveredByBadge = true;
+                    break;
+                }
+            }
+            if (!coveredByBadge) {
+                withoutBadges.append(raw.charAt(i));
+            }
+        }
+        return stripMarkers(withoutBadges.toString()).equals(cleanPlain);
+    }
+
+    private static boolean currentMatchesRenderedBadges(CharSequence currentText, List<BadgeDef> nextBadges) {
+        int targetCount = nextBadges != null ? nextBadges.size() : 0;
+        if (!(currentText instanceof Spanned)) {
+            return targetCount == 0 && (currentText == null || currentText.toString().indexOf(MARKER_HEAD) < 0);
+        }
+        final Spanned spanned = (Spanned) currentText;
+        CenteredBadgeSpan[] spans = spanned.getSpans(0, spanned.length(), CenteredBadgeSpan.class);
+        int currentCount = spans != null ? spans.length : 0;
+        if (currentCount != targetCount) return false;
+        if (currentCount == 0) {
+            return currentText.toString().indexOf(MARKER_HEAD) < 0;
+        }
+        // Сортируем по позиции в тексте на случай произвольного порядка getSpans на старых версиях ART.
+        if (currentCount > 1) {
+            java.util.Arrays.sort(spans, new java.util.Comparator<CenteredBadgeSpan>() {
+                @Override
+                public int compare(CenteredBadgeSpan a, CenteredBadgeSpan b) {
+                    return Integer.compare(spanned.getSpanStart(a), spanned.getSpanStart(b));
+                }
+            });
+        }
+        for (int i = 0; i < currentCount; i++) {
+            if (spans[i].badge == null || !spans[i].badge.id.equals(nextBadges.get(i).id)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static void appendBadgeSpan(
@@ -1343,17 +1787,25 @@ public final class BadgeHook {
         Drawable drawable = createBadgeDrawable(safeCtx, view, badge, bitmap);
         int spanEnd = spanStart + 1;
         builder.setSpan(
-                new CenteredBadgeSpan(drawable, bitmap, adjacentToPrevBadge),
+                new CenteredBadgeSpan(badge, drawable, bitmap, adjacentToPrevBadge),
                 spanStart,
                 spanEnd,
                 Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
         );
-        builder.setSpan(new ClickableSpan() {
-            @Override
-            public void onClick(View widget) {
-                DriggyMd3.showBadgeDetailsDialog(widget.getContext(), badge);
-            }
-        }, spanStart, spanEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        builder.setSpan(new BadgeClickableSpan(badge), spanStart, spanEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    }
+
+    private static final class BadgeClickableSpan extends ClickableSpan {
+        private final BadgeDef badge;
+
+        BadgeClickableSpan(BadgeDef badge) {
+            this.badge = badge;
+        }
+
+        @Override
+        public void onClick(View widget) {
+            DriggyMd3.showBadgeDetailsDialog(widget.getContext(), badge);
+        }
     }
 
     private static void installInputSanitizer(final TextView editText) {
@@ -1616,14 +2068,16 @@ public final class BadgeHook {
     }
 
     private static final class CenteredBadgeSpan extends ImageSpan {
+        final BadgeDef badge;
         private final Bitmap bitmap;
         private final boolean adjacentToPrevBadge;
         private final Paint bitmapPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
         private final RectF dstRect = new RectF();
         private int lastComputedBoxPx;
 
-        CenteredBadgeSpan(Drawable drawable, Bitmap bitmap, boolean adjacentToPrevBadge) {
+        CenteredBadgeSpan(BadgeDef badge, Drawable drawable, Bitmap bitmap, boolean adjacentToPrevBadge) {
             super(drawable, ALIGN_BASELINE);
+            this.badge = badge;
             this.bitmap = bitmap;
             this.adjacentToPrevBadge = adjacentToPrevBadge;
         }

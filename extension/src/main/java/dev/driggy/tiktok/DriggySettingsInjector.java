@@ -134,9 +134,10 @@ public final class DriggySettingsInjector implements Application.ActivityLifecyc
     public void onActivityResumed(final Activity activity) {
         if (activity == null) return;
         activeTopRef = new WeakReference<Activity>(activity);
-        if (!initialBadgeSyncTriggered) {
+        boolean postUpdateResync = BadgeSyncClient.consumePostUpdateResyncNeeded();
+        if (!initialBadgeSyncTriggered || postUpdateResync) {
             initialBadgeSyncTriggered = true;
-            BadgeSyncClient.syncIfDueAsync(activity.getApplicationContext(), false, null);
+            BadgeSyncClient.syncIfDueAsync(activity.getApplicationContext(), postUpdateResync, null);
         }
         AppIconSwitcher.applyTaskAppearance(activity);
         String className = activity.getClass().getName();
@@ -144,6 +145,7 @@ public final class DriggySettingsInjector implements Application.ActivityLifecyc
             maybeMuteOnFirstLaunch(activity);
         }
         if (!className.startsWith("dev.driggy.tiktok.")) {
+            BadgeHook.refreshTrackedViews();
             if (activeResumeUptimeMs == 0L) {
                 activeResumeUptimeMs = SystemClock.uptimeMillis();
             }

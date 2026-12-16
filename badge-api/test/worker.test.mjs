@@ -10,11 +10,39 @@ import {
 function createFakeSql(initialBadges, initialOwners) {
   const badges = [...initialBadges];
   const owners = initialOwners.map((o) => ({ ...o }));
+  const badgePrefs = new Map();
 
   return async function fakeSql(strings, ...values) {
     const query = strings.join(' ').replace(/\s+/g, ' ').trim();
     if (query.startsWith('SELECT id, name, description, icon, sort_order FROM badges')) {
       return [...badges].sort((a, b) => a.sort_order - b.sort_order || a.id.localeCompare(b.id));
+    }
+    if (query.includes('FROM user_badge_prefs')) {
+      if (query.includes('WHERE uid =')) {
+        const uid = String(values[0] || '').trim();
+        const row = badgePrefs.get(uid);
+        return row ? [row] : [];
+      }
+      if (query.includes('WHERE driggy_uid_sha256(')) {
+        const prefix = String(values[0] || '').toLowerCase();
+        const rows = [];
+        for (const [uid, row] of badgePrefs.entries()) {
+          const digest = await sha256Hex(uid);
+          if (digest.startsWith(prefix)) rows.push({ uid_sha256: digest, ...row });
+        }
+        return rows;
+      }
+      return Array.from(badgePrefs.entries()).map(([uid, row]) => ({ uid, ...row }));
+    }
+    if (query.startsWith('INSERT INTO user_badge_prefs')) {
+      const row = {
+        badges_enabled: values[1] !== false,
+        primary_badge_id: String(values[2] || ''),
+        hidden_badge_ids: JSON.parse(String(values[3] || '[]')),
+        updated_at_ms: 1797400000000,
+      };
+      badgePrefs.set(String(values[0] || '').trim(), row);
+      return [row];
     }
     if (query.includes('FROM user_badges ub') && (query.includes('WHERE driggy_uid_sha256(') || query.includes('WHERE encode('))) {
       const prefix = String(values[0] || '').toLowerCase();
@@ -198,4 +226,41 @@ test('early-user endpoint grants before Jan 1 and stops on Jan 1', async () => {
   const afterJson = await after.json();
   assert.equal(afterJson.granted, false);
   assert.equal(afterJson.active, false);
+});
+
+test('badge display prefs save per UID and surface hashed in snapshot and prefix', async () => {
+  const sql = createFakeSql(seedBadges, [{ uid: '7703223534797898774', badge_id: 'tester' }]);
+  const saveRes = await handleRequest(
+    new Request('https://worker.example/v1/badges/prefs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        uid: '7703223534797898774',
+        badges_enabled: true,
+        primary_badge_id: 'developer',
+        hidden_badge_ids: ['tester', 'developer'],
+      }),
+    }),
+    {},
+    sql,
+  );
+  assert.equal(saveRes.status, 200);
+  const saveJson = await saveRes.json();
+  assert.equal(saveJson.prefs.primary_badge_id, 'developer');
+  assert.deepEqual(saveJson.prefs.hidden_badge_ids, ['tester']);
+
+  const expectedHash = await sha256Hex('7703223534797898774');
+  const snapRes = await handleRequest(new Request('https://worker.example/v1/badges/snapshot'), {}, sql);
+  const snapJson = await snapRes.json();
+  assert.equal(snapJson.prefs[expectedHash].primary_badge_id, 'developer');
+  assert.deepEqual(snapJson.prefs[expectedHash].hidden_badge_ids, ['tester']);
+
+  const getRes = await handleRequest(
+    new Request('https://worker.example/v1/badges/prefs?uid=7703223534797898774'),
+    {},
+    sql,
+  );
+  const getJson = await getRes.json();
+  assert.equal(getJson.found, true);
+  assert.equal(getJson.prefs.primary_badge_id, 'developer');
 });

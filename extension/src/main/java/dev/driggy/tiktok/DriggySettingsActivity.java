@@ -1264,7 +1264,7 @@ public final class DriggySettingsActivity extends Activity {
     // ------------------- Подраздел 5: Профиль и настройка значков
 
     private void buildProfilePage(LinearLayout parent) {
-        if (!profileSyncAttempted && BadgeSyncClient.lastSyncTimestampMs() == 0L) {
+        if (!profileSyncAttempted && (BadgeSyncClient.lastSyncTimestampMs() == 0L || BadgeSyncClient.consumePostUpdateResyncNeeded())) {
             profileSyncAttempted = true;
             BadgeSyncClient.syncIfDueAsync(this, true, new BadgeSyncClient.SyncListener() {
                 @Override
@@ -1283,6 +1283,22 @@ public final class DriggySettingsActivity extends Activity {
         }
 
         final BadgeHook.SeenProfile self = BadgeHook.readCurrentAccount();
+        if (self != null) {
+            BadgeSyncClient.syncSelfBadgePrefsOnLoginAsync(this, self.uid, new BadgeSyncClient.SyncListener() {
+                @Override
+                public void onCompleted(boolean ok, boolean updated, String statusMessage) {
+                    if (!updated) return;
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (!isFinishing() && !isDestroyed() && currentPage == PAGE_PROFILE) {
+                                rebuildUi(false, null, 0);
+                            }
+                        }
+                    });
+                }
+            });
+        }
         if (self != null && DriggyConfig.isEarlyUserPromoActive() && !DriggyConfig.isEarlyUserSyncedForUid(self.uid)) {
             BadgeSyncClient.claimEarlyUserIfDueAsync(this, self.uid, new BadgeSyncClient.SyncListener() {
                 @Override

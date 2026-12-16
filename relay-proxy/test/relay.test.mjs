@@ -216,3 +216,39 @@ test("relay forwards POST /v1/badges/early-user to upstream", async () => {
   assert.equal(JSON.parse(seenBody).uid, "7703223534797898774");
   assert.equal(res.statusCode, 200);
 });
+
+test("relay forwards GET and POST /v1/badges/prefs to upstream", async () => {
+  const seen = [];
+  const req1 = Readable.from([]);
+  req1.url = "/v1/badges/prefs?uid=7703223534797898774";
+  req1.method = "GET";
+  req1.headers = {};
+  const res1 = makeMockRes();
+  await forwardNodeHttp(req1, res1, {
+    upstreamUrl: "https://example.invalid",
+    fetchImpl: async (url) => {
+      seen.push({ url, method: "GET" });
+      return new Response(JSON.stringify({ ok: true, found: false }), { status: 200 });
+    },
+  });
+  assert.equal(res1.statusCode, 200);
+
+  const req2 = Readable.from([
+    Buffer.from(JSON.stringify({ uid: "7703223534797898774", primary_badge_id: "tester" })),
+  ]);
+  req2.url = "/v1/badges/prefs";
+  req2.method = "POST";
+  req2.headers = { "content-type": "application/json" };
+  const res2 = makeMockRes();
+  await forwardNodeHttp(req2, res2, {
+    upstreamUrl: "https://example.invalid",
+    fetchImpl: async (url, init) => {
+      seen.push({ url, method: init.method, body: Buffer.from(init.body).toString("utf8") });
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    },
+  });
+  assert.equal(res2.statusCode, 200);
+  assert.equal(seen[0].url, "https://example.invalid/v1/badges/prefs?uid=7703223534797898774");
+  assert.equal(seen[1].url, "https://example.invalid/v1/badges/prefs");
+  assert.equal(JSON.parse(seen[1].body).primary_badge_id, "tester");
+});

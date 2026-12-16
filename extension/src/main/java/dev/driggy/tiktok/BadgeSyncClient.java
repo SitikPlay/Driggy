@@ -103,6 +103,9 @@ public final class BadgeSyncClient {
     private static final ExecutorService ADMIN_EXECUTOR = Executors.newSingleThreadExecutor();
     private static final AtomicBoolean IN_FLIGHT = new AtomicBoolean(false);
     private static final Set<String> EARLY_CLAIM_IN_FLIGHT = Collections.synchronizedSet(new HashSet<String>());
+    private static final Set<String> SELF_PREFS_IN_FLIGHT = Collections.synchronizedSet(new HashSet<String>());
+    private static final Set<String> SELF_PREFS_FETCHED_UIDS = Collections.synchronizedSet(new HashSet<String>());
+    private static volatile boolean postUpdateResyncNeeded;
 
     private BadgeSyncClient() {}
 
@@ -166,11 +169,131 @@ public final class BadgeSyncClient {
                 } finally {
                     EARLY_CLAIM_IN_FLIGHT.remove(cleanUid);
                 }
+                BadgeHook.refreshTrackedViews();
                 if (listener != null && res != null) {
                     listener.onCompleted(res.ok, res.updated, res.message);
                 }
             }
         });
+    }
+
+    public static void pushBadgePrefsAsync(final Context context, final String uid) {
+        if (context == null) return;
+        final String candidate = (uid != null && !uid.trim().isEmpty())
+                ? uid.trim()
+                : DriggyConfig.lastSelfUid();
+        if (candidate == null || !candidate.matches("^\\d{4,32}$")) return;
+        if (DriggyConfig.apiBaseUrls().isEmpty()) return;
+        final Context appCtx = context.getApplicationContext() != null ? context.getApplicationContext() : context;
+        EXECUTOR.execute(new Runnable() {
+            @Override
+            public void run() {
+                if (saveBadgePrefsBlocking(appCtx, candidate)) {
+                    SharedPreferences prefs = DriggyConfig.prefs();
+                    if (prefs != null) prefs.edit().remove(KEY_ETAG).apply();
+                    performSnapshotSyncBlocking(appCtx, false);
+                }
+            }
+        });
+    }
+
+    public static void syncSelfBadgePrefsOnLoginAsync(
+            final Context context,
+            final String uid,
+            final SyncListener listener
+    ) {
+        if (context == null || uid == null) return;
+        final String cleanUid = uid.trim();
+        if (!cleanUid.matches("^\\d{4,32}$")) return;
+        if (DriggyConfig.apiBaseUrls().isEmpty()) {
+            if (listener != null) listener.onCompleted(false, false, "Сервер недоступен");
+            return;
+        }
+        final Context appCtx = context.getApplicationContext() != null ? context.getApplicationContext() : context;
+        if (DriggyConfig.badgePrefsDirty()) {
+            pushBadgePrefsAsync(appCtx, cleanUid);
+            if (listener != null) listener.onCompleted(true, false, "Локальные настройки отправляются");
+            return;
+        }
+        if (SELF_PREFS_FETCHED_UIDS.contains(cleanUid) && DriggyConfig.badgePrefsLocalTimestampMs() > 0L) {
+            if (listener != null) listener.onCompleted(true, false, "Настройки актуальны");
+            return;
+        }
+        if (!SELF_PREFS_IN_FLIGHT.add(cleanUid)) {
+            return;
+        }
+        EXECUTOR.execute(new Runnable() {
+            @Override
+            public void run() {
+                boolean ok = false;
+                boolean updated = false;
+                String msg = "Не удалось загрузить настройки значков";
+                try {
+                    String path = "/v1/badges/prefs?uid=" + URLEncoder.encode(cleanUid, "UTF-8");
+                    HttpResult res = executeGetWithFailover(appCtx, path, null, null, 7000, 10000);
+                    if (res.is2xx() && !res.body.isEmpty() && res.body.trim().startsWith("{")) {
+                        JSONObject root = new JSONObject(res.body);
+                        ok = root.optBoolean("ok", true);
+                        boolean found = root.optBoolean("found", false);
+                        SELF_PREFS_FETCHED_UIDS.add(cleanUid);
+                        JSONObject prefsObj = root.optJSONObject("prefs");
+                        if (found && prefsObj != null) {
+                            boolean enabled = prefsObj.optBoolean("badges_enabled", true);
+                            String primaryId = prefsObj.optString("primary_badge_id", "").trim();
+                            Set<String> hidden = new HashSet<String>(readStringArray(prefsObj.optJSONArray("hidden_badge_ids")));
+                            long updatedAtMs = prefsObj.optLong("updated_at_ms", 0L);
+                            updated = DriggyConfig.applyServerBadgeDisplayPrefs(
+                                    cleanUid, enabled, primaryId, hidden, updatedAtMs);
+                        }
+                        msg = updated ? "Настройки значков восстановлены с сервера" : "Настройки значков актуальны";
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "Не удалось загрузить настройки значков с сервера", t);
+                } finally {
+                    SELF_PREFS_IN_FLIGHT.remove(cleanUid);
+                }
+                if (listener != null) {
+                    listener.onCompleted(ok, updated, msg);
+                }
+            }
+        });
+    }
+
+    private static boolean saveBadgePrefsBlocking(Context appCtx, String uid) {
+        if (appCtx == null || uid == null || !uid.trim().matches("^\\d{4,32}$")) return false;
+        final String cleanUid = uid.trim();
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("uid", cleanUid);
+            payload.put("badges_enabled", DriggyConfig.badgesEnabled());
+            payload.put("primary_badge_id", DriggyConfig.primaryBadgeId());
+            JSONArray hiddenArr = new JSONArray();
+            for (String id : DriggyConfig.hiddenBadgeIds()) {
+                if (id != null && !id.trim().isEmpty()) {
+                    hiddenArr.put(id.trim());
+                }
+            }
+            payload.put("hidden_badge_ids", hiddenArr);
+            HttpResult res = executePostWithFailover(
+                    appCtx,
+                    "/v1/badges/prefs",
+                    payload.toString().getBytes(StandardCharsets.UTF_8),
+                    null,
+                    7000,
+                    10000
+            );
+            if (res.is2xx() && !res.body.isEmpty() && res.body.trim().startsWith("{")) {
+                JSONObject root = new JSONObject(res.body);
+                JSONObject prefsObj = root.optJSONObject("prefs");
+                long updatedAtMs = prefsObj != null ? prefsObj.optLong("updated_at_ms", 0L) : 0L;
+                DriggyConfig.markBadgePrefsSynced(cleanUid, updatedAtMs);
+                SELF_PREFS_FETCHED_UIDS.add(cleanUid);
+                return true;
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Не удалось сохранить настройки значков на сервере", t);
+        }
+        return false;
     }
 
     public static void syncIfDueAsync(final Context context, final boolean force, final SyncListener listener) {
@@ -236,6 +359,13 @@ public final class BadgeSyncClient {
         boolean updated = false;
         String msg = "Не удалось обновить — используются локальные значки";
         try {
+            if (DriggyConfig.badgePrefsDirty()) {
+                String dirtyUid = DriggyConfig.badgePrefsOwnerUid();
+                if (dirtyUid.isEmpty()) dirtyUid = DriggyConfig.lastSelfUid();
+                if (!dirtyUid.isEmpty() && saveBadgePrefsBlocking(appCtx, dirtyUid)) {
+                    useEtag = false;
+                }
+            }
             SharedPreferences prefs = DriggyConfig.prefs();
             long attemptAt = System.currentTimeMillis();
             if (prefs != null) {
@@ -260,6 +390,8 @@ public final class BadgeSyncClient {
                 if (prefs != null) {
                     prefs.edit().putLong(KEY_LAST_SUCCESS_MS, attemptAt).apply();
                 }
+                BadgeHook.applyServerPrefsFromCurrentState();
+                BadgeHook.refreshTrackedViews();
             } else if (res.is2xx()) {
                 String body = res.body;
                 String newEtag = res.etag;
@@ -540,6 +672,17 @@ public final class BadgeSyncClient {
         if (context == null) return 0L;
         File target = new File(context.getFilesDir(), CACHE_FILE);
         return target.isFile() ? target.lastModified() : 0L;
+    }
+
+    static void markPostUpdateResyncNeeded() {
+        postUpdateResyncNeeded = true;
+        resetSyncState();
+    }
+
+    static boolean consumePostUpdateResyncNeeded() {
+        boolean needed = postUpdateResyncNeeded;
+        postUpdateResyncNeeded = false;
+        return needed;
     }
 
     static void clearStaleCache(Context context) {
