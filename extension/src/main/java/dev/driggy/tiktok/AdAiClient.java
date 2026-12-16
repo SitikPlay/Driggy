@@ -61,6 +61,48 @@ final class AdAiClient {
         }
     }
 
+    static final class VideoChapter {
+        final long startMs;
+        final long endMs;
+        final String title;
+
+        VideoChapter(long startMs, long endMs, String title) {
+            this.startMs = startMs;
+            this.endMs = endMs;
+            this.title = title;
+        }
+    }
+
+    static final class ChaptersResult {
+        final boolean ok;
+        final int httpCode;
+        final List<VideoChapter> chapters;
+        final String model;
+        final String errorMessage;
+
+        ChaptersResult(boolean ok, int httpCode, List<VideoChapter> chapters, String model, String errorMessage) {
+            this.ok = ok;
+            this.httpCode = httpCode;
+            this.chapters = chapters != null ? chapters : Collections.<VideoChapter>emptyList();
+            this.model = model != null ? model : "";
+            this.errorMessage = errorMessage != null ? errorMessage : "";
+        }
+    }
+
+    static final class VoiceTranscribeResult {
+        final boolean ok;
+        final String query;
+        final String model;
+        final String errorMessage;
+
+        VoiceTranscribeResult(boolean ok, String query, String model, String errorMessage) {
+            this.ok = ok;
+            this.query = query != null ? query : "";
+            this.model = model != null ? model : "";
+            this.errorMessage = errorMessage != null ? errorMessage : "";
+        }
+    }
+
     static final class ReportResult {
         final boolean ok;
         final String sampleId;
@@ -321,6 +363,231 @@ final class AdAiClient {
             Log.e(TAG, "Ошибка отправки рекламного фрагмента", t);
             return new ReportResult(false, "", false, null, "", "", "", null, "",
                     "Ошибка сети при отправке: " + t.getMessage());
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    static ChaptersResult fetchChaptersSync(String awemeId) {
+        if (awemeId == null || awemeId.trim().isEmpty()) {
+            return new ChaptersResult(false, 0, Collections.<VideoChapter>emptyList(), "", "Не указан ID видео");
+        }
+        String baseUrl = DriggyConfig.backendBaseUrl();
+        if (baseUrl.isEmpty() || !baseUrl.startsWith("https://")) {
+            return new ChaptersResult(false, 0, Collections.<VideoChapter>emptyList(), "", "Сервер недоступен");
+        }
+        HttpURLConnection conn = null;
+        try {
+            String q = URLEncoder.encode(awemeId.trim(), "UTF-8");
+            conn = BadgeSyncClient.openDirectConnection(
+                    AppContext.get(),
+                    baseUrl + "/v1/videos/chapters?aweme_id=" + q
+            );
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(7000);
+            conn.setRequestProperty("Accept", "application/json");
+            int code = conn.getResponseCode();
+            if (code >= 200 && code < 300) {
+                JSONObject json = new JSONObject(readUtf8(conn.getInputStream()));
+                List<VideoChapter> chapters = parseChaptersArray(json.optJSONArray("chapters"));
+                return new ChaptersResult(true, code, chapters, json.optString("model", ""), "");
+            }
+            return new ChaptersResult(false, code, Collections.<VideoChapter>emptyList(), "", "HTTP " + code);
+        } catch (Throwable t) {
+            Log.w(TAG, "Ошибка загрузки частей видео", t);
+            return new ChaptersResult(false, 0, Collections.<VideoChapter>emptyList(), "", "Ошибка сети");
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    static ChaptersResult generateChaptersSync(
+            String uid,
+            String awemeId,
+            long durationMs,
+            String caption,
+            List<FrameSample> frames
+    ) {
+        if (uid == null || uid.trim().isEmpty()) {
+            return new ChaptersResult(false, 0, Collections.<VideoChapter>emptyList(), "", "Требуется UID тестера");
+        }
+        if (awemeId == null || awemeId.trim().isEmpty() || frames == null || frames.isEmpty()) {
+            return new ChaptersResult(false, 0, Collections.<VideoChapter>emptyList(), "", "Не удалось извлечь кадры видео");
+        }
+        try {
+            JSONObject body = new JSONObject();
+            body.put("uid", uid.trim());
+            body.put("aweme_id", awemeId.trim());
+            body.put("duration_ms", Math.max(1000L, durationMs));
+            body.put("caption", caption != null ? caption.trim() : "");
+            JSONArray frameArr = new JSONArray();
+            for (FrameSample fs : frames) {
+                if (fs == null || fs.jpegBase64 == null || fs.jpegBase64.isEmpty()) continue;
+                JSONObject fObj = new JSONObject();
+                fObj.put("ts_ms", Math.max(0L, fs.tsMs));
+                fObj.put("image_base64", fs.jpegBase64);
+                frameArr.put(fObj);
+            }
+            body.put("frames", frameArr);
+            return postChaptersJson(body);
+        } catch (Throwable t) {
+            Log.w(TAG, "Ошибка подготовки кадров для ИИ-глав", t);
+            return new ChaptersResult(false, 0, Collections.<VideoChapter>emptyList(), "", "Ошибка подготовки запроса");
+        }
+    }
+
+    static ChaptersResult saveChaptersSync(
+            String uid,
+            String awemeId,
+            long durationMs,
+            List<VideoChapter> chapters
+    ) {
+        if (uid == null || uid.trim().isEmpty()) {
+            return new ChaptersResult(false, 0, Collections.<VideoChapter>emptyList(), "", "Требуется UID тестера");
+        }
+        if (awemeId == null || awemeId.trim().isEmpty()) {
+            return new ChaptersResult(false, 0, Collections.<VideoChapter>emptyList(), "", "Не указан ID видео");
+        }
+        try {
+            JSONObject body = new JSONObject();
+            body.put("uid", uid.trim());
+            body.put("aweme_id", awemeId.trim());
+            body.put("duration_ms", Math.max(1000L, durationMs));
+            body.put("mode", "save");
+            JSONArray arr = new JSONArray();
+            if (chapters != null) {
+                for (VideoChapter ch : chapters) {
+                    if (ch == null || ch.title == null || ch.title.trim().isEmpty()) continue;
+                    JSONObject item = new JSONObject();
+                    item.put("start_ms", Math.max(0L, ch.startMs));
+                    item.put("end_ms", Math.max(ch.startMs + 500L, ch.endMs));
+                    item.put("title", ch.title.trim());
+                    arr.put(item);
+                }
+            }
+            body.put("chapters", arr);
+            return postChaptersJson(body);
+        } catch (Throwable t) {
+            Log.w(TAG, "Ошибка сохранения частей видео", t);
+            return new ChaptersResult(false, 0, Collections.<VideoChapter>emptyList(), "", "Ошибка сохранения");
+        }
+    }
+
+    private static ChaptersResult postChaptersJson(JSONObject body) {
+        String baseUrl = DriggyConfig.backendBaseUrl();
+        if (baseUrl.isEmpty() || !baseUrl.startsWith("https://")) {
+            return new ChaptersResult(false, 0, Collections.<VideoChapter>emptyList(), "", "Сервер недоступен");
+        }
+        HttpURLConnection conn = null;
+        try {
+            byte[] payloadBytes = body.toString().getBytes(StandardCharsets.UTF_8);
+            conn = BadgeSyncClient.openDirectConnection(
+                    AppContext.get(),
+                    baseUrl + "/v1/videos/chapters"
+            );
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setConnectTimeout(7000);
+            conn.setReadTimeout(24000);
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            conn.setRequestProperty("Accept", "application/json");
+            conn.setFixedLengthStreamingMode(payloadBytes.length);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(payloadBytes);
+                os.flush();
+            }
+            int code = conn.getResponseCode();
+            String respText = readUtf8(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
+            if (code >= 200 && code < 300) {
+                JSONObject json = new JSONObject(respText);
+                List<VideoChapter> chapters = parseChaptersArray(json.optJSONArray("chapters"));
+                return new ChaptersResult(true, code, chapters, json.optString("model", ""), "");
+            }
+            String err = "Сервер ответил ошибкой HTTP " + code;
+            try {
+                JSONObject errObj = new JSONObject(respText);
+                if (errObj.has("error")) err = errObj.optString("error", err);
+            } catch (Throwable ignored) {
+            }
+            return new ChaptersResult(false, code, Collections.<VideoChapter>emptyList(), "", err);
+        } catch (Throwable t) {
+            Log.w(TAG, "Ошибка запроса ИИ-глав", t);
+            return new ChaptersResult(false, 0, Collections.<VideoChapter>emptyList(), "", "Ошибка сети при обращении к ИИ");
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static List<VideoChapter> parseChaptersArray(JSONArray arr) {
+        if (arr == null || arr.length() == 0) return Collections.emptyList();
+        List<VideoChapter> out = new ArrayList<VideoChapter>(arr.length());
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject obj = arr.optJSONObject(i);
+            if (obj == null) continue;
+            long start = Math.max(0L, obj.optLong("start_ms", 0L));
+            long end = Math.max(start + 500L, obj.optLong("end_ms", start + 1000L));
+            String title = obj.optString("title", "").trim();
+            if (!title.isEmpty()) {
+                out.add(new VideoChapter(start, end, title));
+            }
+        }
+        return out;
+    }
+
+    static VoiceTranscribeResult transcribeAudioSync(byte[] audioBytes, String mimeType, String lang) {
+        if (audioBytes == null || audioBytes.length < 128) {
+            return new VoiceTranscribeResult(false, "", "", "Аудиозапись слишком короткая");
+        }
+        String baseUrl = DriggyConfig.backendBaseUrl();
+        if (baseUrl.isEmpty() || !baseUrl.startsWith("https://")) {
+            return new VoiceTranscribeResult(false, "", "", "Сервер голосового поиска недоступен");
+        }
+        HttpURLConnection conn = null;
+        try {
+            JSONObject body = new JSONObject();
+            body.put("audio_base64", Base64.encodeToString(audioBytes, Base64.NO_WRAP));
+            body.put("mime_type", (mimeType != null && !mimeType.isEmpty()) ? mimeType : "audio/mp4");
+            body.put("lang", (lang != null && !lang.isEmpty()) ? lang : "ru-RU");
+            byte[] payloadBytes = body.toString().getBytes(StandardCharsets.UTF_8);
+
+            conn = BadgeSyncClient.openDirectConnection(
+                    AppContext.get(),
+                    baseUrl + "/v1/voice/transcribe"
+            );
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setConnectTimeout(7000);
+            conn.setReadTimeout(22000);
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            conn.setRequestProperty("Accept", "application/json");
+            conn.setFixedLengthStreamingMode(payloadBytes.length);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(payloadBytes);
+                os.flush();
+            }
+
+            int code = conn.getResponseCode();
+            String respText = readUtf8(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
+            if (code >= 200 && code < 300) {
+                JSONObject json = new JSONObject(respText);
+                return new VoiceTranscribeResult(
+                        json.optBoolean("ok", true),
+                        json.optString("query", "").trim(),
+                        json.optString("model", ""),
+                        ""
+                );
+            }
+            String err = "Сервер ответил ошибкой HTTP " + code;
+            try {
+                JSONObject errObj = new JSONObject(respText);
+                if (errObj.has("error")) err = errObj.optString("error", err);
+            } catch (Throwable ignored) {
+            }
+            return new VoiceTranscribeResult(false, "", "", err);
+        } catch (Throwable t) {
+            Log.w(TAG, "Ошибка распознавания голосового поиска", t);
+            return new VoiceTranscribeResult(false, "", "", "Ошибка сети при распознавании речи");
         } finally {
             if (conn != null) conn.disconnect();
         }

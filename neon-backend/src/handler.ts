@@ -55,6 +55,17 @@ const VALID_UID_RE = /^[0-9]{4,32}$/;
 const VALID_BADGE_ID_RE = /^[a-z0-9_]{2,40}$/;
 const VALID_AWEME_ID_RE = /^[0-9A-Za-z_-]{1,64}$/;
 const MAX_CLIP_BYTES = 16 * 1024 * 1024;
+const MAX_AUDIO_BYTES = 6 * 1024 * 1024;
+const ALLOWED_AUDIO_MIMES = new Set([
+  "audio/mp4",
+  "audio/m4a",
+  "audio/aac",
+  "audio/wav",
+  "audio/x-wav",
+  "audio/mpeg",
+  "audio/ogg",
+  "audio/webm",
+]);
 
 export function sha256Hex(text: string): string {
   return crypto.createHash("sha256").update(text, "utf8").digest("hex");
@@ -772,6 +783,300 @@ async function handleAutoAnalyzeAd(request: Request, deps: HandlerDeps): Promise
   return jsonResponse({ ok: true, cached: false, aweme_id: awemeId, model: aiModel, segments });
 }
 
+interface NormalizedChapter {
+  start_ms: number;
+  end_ms: number;
+  title: string;
+}
+
+function normalizeChapters(rawList: unknown, durationMs: number): NormalizedChapter[] {
+  if (!Array.isArray(rawList)) return [];
+  const capDur = Math.max(1000, durationMs || 60_000);
+  const cleaned: NormalizedChapter[] = [];
+  for (const item of rawList.slice(0, 15)) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    const startRaw = Math.round(Number(obj.start_ms ?? 0));
+    const endRaw = Math.round(Number(obj.end_ms ?? capDur));
+    if (!Number.isFinite(startRaw) || !Number.isFinite(endRaw)) continue;
+    const startMs = Math.max(0, Math.min(capDur - 500, startRaw));
+    const endMs = Math.max(startMs + 500, Math.min(capDur, endRaw));
+    const titleRaw = typeof obj.title === "string" ? obj.title.replace(/\s+/g, " ").trim() : "";
+    if (!titleRaw) continue;
+    cleaned.push({
+      start_ms: startMs,
+      end_ms: endMs,
+      title: titleRaw.slice(0, 48),
+    });
+  }
+  cleaned.sort((a, b) => a.start_ms - b.start_ms || a.end_ms - b.end_ms);
+  return cleaned;
+}
+
+async function handleGetVideoChapters(url: URL, deps: HandlerDeps): Promise<Response> {
+  const awemeId = (url.searchParams.get("aweme_id") || "").trim();
+  if (!VALID_AWEME_ID_RE.test(awemeId)) {
+    return jsonResponse({ error: "Некорректный параметр aweme_id." }, 400);
+  }
+  const res = await deps.query<{
+    aweme_id: string;
+    duration_ms: number;
+    chapters: unknown;
+    ai_model: string;
+    updated_at: string;
+  }>(
+    `SELECT aweme_id, duration_ms, chapters, ai_model, updated_at
+     FROM video_chapters
+     WHERE aweme_id = $1
+     LIMIT 1`,
+    [awemeId],
+  );
+  if (res.rows.length === 0) {
+    return jsonResponse(
+      { ok: true, aweme_id: awemeId, duration_ms: 0, has_chapters: false, chapters: [] },
+      200,
+      { "Cache-Control": "public, max-age=60" },
+    );
+  }
+  const row = res.rows[0];
+  const durationMs = Math.max(0, Number(row.duration_ms ?? 0));
+  let rawChapters = row.chapters;
+  if (typeof rawChapters === "string") {
+    try {
+      rawChapters = JSON.parse(rawChapters);
+    } catch {
+      rawChapters = [];
+    }
+  }
+  const chapters = normalizeChapters(rawChapters, durationMs || 600_000);
+  return jsonResponse(
+    {
+      ok: true,
+      aweme_id: awemeId,
+      duration_ms: durationMs,
+      has_chapters: chapters.length > 0,
+      chapters,
+      model: String(row.ai_model ?? ""),
+      updated_at: row.updated_at ? String(row.updated_at) : undefined,
+    },
+    200,
+    { "Cache-Control": "public, max-age=120" },
+  );
+}
+
+async function handlePostVideoChapters(request: Request, deps: HandlerDeps): Promise<Response> {
+  let body: Record<string, unknown>;
+  try {
+    body = (await request.json()) as Record<string, unknown>;
+  } catch {
+    return jsonResponse({ error: "Ожидался корректный JSON." }, 400);
+  }
+
+  const uid = typeof body.uid === "string" ? body.uid.trim() : "";
+  const awemeId = typeof body.aweme_id === "string" ? body.aweme_id.trim() : "";
+  const durationMs = Math.max(1000, Math.min(1_200_000, Math.round(Number(body.duration_ms ?? 0))));
+  const caption = typeof body.caption === "string" ? body.caption.trim().slice(0, 400) : "";
+  const mode = typeof body.mode === "string" ? body.mode.trim().toLowerCase() : "";
+
+  if (!VALID_UID_RE.test(uid)) {
+    return jsonResponse({ error: "Некорректный UID пользователя." }, 400);
+  }
+  if (!VALID_AWEME_ID_RE.test(awemeId)) {
+    return jsonResponse({ error: "Некорректный aweme_id." }, 400);
+  }
+
+  const roleRes = await deps.query<{ badge_id: string }>(
+    `SELECT badge_id
+     FROM user_badges
+     WHERE uid = $1 AND badge_id IN ('tester', 'developer')
+     LIMIT 1`,
+    [uid],
+  );
+  if (roleRes.rows.length === 0) {
+    return jsonResponse(
+      { error: "Разделять видео и изменять части могут только пользователи со значком «Тестер» или «Разработчик»." },
+      403,
+    );
+  }
+
+  const uidHash = sha256Hex(uid);
+
+  if (mode === "save" || (Array.isArray(body.chapters) && !Array.isArray(body.frames))) {
+    const editedChapters = normalizeChapters(body.chapters, durationMs);
+    await deps.query(
+      `INSERT INTO video_chapters (aweme_id, duration_ms, chapters, updated_by_sha256, ai_model, updated_at)
+       VALUES ($1, $2, $3::jsonb, $4, 'manual', NOW())
+       ON CONFLICT (aweme_id) DO UPDATE SET
+         duration_ms = EXCLUDED.duration_ms,
+         chapters = EXCLUDED.chapters,
+         updated_by_sha256 = EXCLUDED.updated_by_sha256,
+         ai_model = EXCLUDED.ai_model,
+         updated_at = NOW()`,
+      [awemeId, durationMs, JSON.stringify(editedChapters), uidHash],
+    );
+    return jsonResponse({
+      ok: true,
+      edited: true,
+      aweme_id: awemeId,
+      duration_ms: durationMs,
+      chapters: editedChapters,
+      model: "manual",
+    });
+  }
+
+  const aiKey = typeof deps.env?.AI_API_KEY === "string" ? deps.env.AI_API_KEY.trim() : "";
+  if (!aiKey) {
+    return jsonResponse({ error: "Ключ ИИ не настроен на сервере." }, 503);
+  }
+
+  const rawFrames = Array.isArray(body.frames) ? body.frames : [];
+  const extraParts: GeminiExtraPart[] = [];
+  let validFrames = 0;
+  for (const item of rawFrames.slice(0, 12)) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    const tsMs = Math.max(0, Math.min(durationMs, Math.round(Number(obj.ts_ms ?? 0))));
+    const imgB64 = typeof obj.image_base64 === "string" ? obj.image_base64.trim() : "";
+    if (!imgB64 || imgB64.length > 260_000) continue;
+    validFrames++;
+    extraParts.push({ text: `Кадр @${(tsMs / 1000).toFixed(1)}s (${tsMs}ms):` });
+    extraParts.push({ inlineData: { mimeType: "image/jpeg", data: imgB64 } });
+  }
+  if (validFrames === 0) {
+    return jsonResponse({ error: "Не переданы кадры видео для анализа частей." }, 400);
+  }
+
+  const prompt = [
+    "Ты разбиваешь видеоролик TikTok на логические смысловые части (главы), чтобы зритель мог удобно переключаться по фрагментам.",
+    `Длительность ролика: ${durationMs} ms.`,
+    caption ? `Описание ролика: ${caption}` : "",
+    "Правила:",
+    "- Верни от 2 до 8 частей по порядку от начала ролика до конца.",
+    "- Названия частей короткие и понятные на русском (2-4 слова, например: «Завязка», «Основная тема», «Пример на экране», «Итог»).",
+    "- Если в ролике есть рекламная интеграция — выдели её отдельной частью с пометкой «Реклама».",
+    "Верни строго JSON без markdown:",
+    '{"chapters": [{"start_ms": int, "end_ms": int, "title": "название"}], "summary": "1 фраза"}',
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  let chapters: NormalizedChapter[] = [];
+  let aiModel = "";
+  try {
+    const caller = deps.analyzeWithAi || defaultCallGemini;
+    const aiOut = await caller({
+      apiKey: aiKey,
+      prompt,
+      mimeType: "image/jpeg",
+      base64: "",
+      extraParts,
+      preferredModel: deps.env?.AI_MODEL,
+    });
+    aiModel = aiOut.model || "";
+    const rawObj = aiOut.raw || {};
+    chapters = normalizeChapters(rawObj.chapters, durationMs);
+  } catch (err) {
+    return jsonResponse(
+      { error: `Ошибка ИИ: ${err instanceof Error ? err.message : String(err)}` },
+      502,
+    );
+  }
+
+  if (chapters.length === 0) {
+    return jsonResponse({ error: "Нейросеть не смогла выделить части в этом видео." }, 422);
+  }
+
+  await deps.query(
+    `INSERT INTO video_chapters (aweme_id, duration_ms, chapters, updated_by_sha256, ai_model, updated_at)
+     VALUES ($1, $2, $3::jsonb, $4, $5, NOW())
+     ON CONFLICT (aweme_id) DO UPDATE SET
+       duration_ms = EXCLUDED.duration_ms,
+       chapters = EXCLUDED.chapters,
+       updated_by_sha256 = EXCLUDED.updated_by_sha256,
+       ai_model = EXCLUDED.ai_model,
+       updated_at = NOW()`,
+    [awemeId, durationMs, JSON.stringify(chapters), uidHash, aiModel],
+  );
+
+  return jsonResponse({
+    ok: true,
+    edited: false,
+    aweme_id: awemeId,
+    duration_ms: durationMs,
+    chapters,
+    model: aiModel,
+  });
+}
+
+async function handleVoiceTranscribe(request: Request, deps: HandlerDeps): Promise<Response> {
+  let body: Record<string, unknown>;
+  try {
+    body = (await request.json()) as Record<string, unknown>;
+  } catch {
+    return jsonResponse({ error: "Ожидался корректный JSON с аудиозаписью." }, 400);
+  }
+
+  const audioBase64 = typeof body.audio_base64 === "string" ? body.audio_base64.trim() : "";
+  const rawMime = typeof body.mime_type === "string" ? body.mime_type.trim().toLowerCase() : "audio/mp4";
+  const lang = typeof body.lang === "string" && body.lang.trim() ? body.lang.trim().slice(0, 24) : "ru-RU";
+
+  if (!audioBase64) {
+    return jsonResponse({ error: "Аудиозапись не передана." }, 400);
+  }
+  if (!ALLOWED_AUDIO_MIMES.has(rawMime)) {
+    return jsonResponse({ error: "Неподдерживаемый формат аудио." }, 400);
+  }
+  const buf = Buffer.from(audioBase64, "base64");
+  if (buf.byteLength < 128 || buf.byteLength > MAX_AUDIO_BYTES) {
+    return jsonResponse({ error: "Размер аудиозаписи должен быть от 128 байт до 6 МБ." }, 400);
+  }
+
+  const aiKey = typeof deps.env?.AI_API_KEY === "string" ? deps.env.AI_API_KEY.trim() : "";
+  if (!aiKey) {
+    return jsonResponse({ error: "Распознавание голоса временно недоступно (не задан ключ ИИ)." }, 503);
+  }
+
+  const geminiMime = rawMime === "audio/m4a" ? "audio/mp4" : rawMime === "audio/x-wav" ? "audio/wav" : rawMime;
+  const prompt = [
+    "Ты распознаёшь голосовой поисковый запрос для TikTok.",
+    `Язык пользователя: ${lang}.`,
+    "Точно расшифруй речь на аудиозаписи в краткий поисковый запрос (преимущественно на русском, сохраняя английские названия игр, брендов, фильмов и песен как звучит в запросе).",
+    "Убери слова-паразиты, не добавляй кавычек, точки в конце и пояснений. Если речь неразборчива или тишина — верни пустую строку.",
+    "Верни строго JSON без markdown:",
+    '{"query": "распознанный запрос", "confidence": 0.0..1.0}',
+  ].join("\n");
+
+  try {
+    const caller = deps.analyzeWithAi || defaultCallGemini;
+    const aiOut = await caller({
+      apiKey: aiKey,
+      prompt,
+      mimeType: geminiMime,
+      base64: audioBase64,
+      preferredModel: deps.env?.AI_MODEL,
+    });
+    const rawObj = aiOut.raw || {};
+    const queryRaw = typeof rawObj.query === "string" ? rawObj.query : "";
+    const query = queryRaw
+      .replace(/^["«»„"]+|["«»„".!?]+$/g, "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 140);
+    const conf = typeof rawObj.confidence === "number" ? rawObj.confidence : aiOut.confidence ?? 0.9;
+    return jsonResponse({
+      ok: true,
+      query,
+      confidence: Math.min(1, Math.max(0, Number(conf) || 0)),
+      model: aiOut.model || "",
+    });
+  } catch (err) {
+    return jsonResponse(
+      { error: `Ошибка распознавания речи: ${err instanceof Error ? err.message : String(err)}` },
+      502,
+    );
+  }
+}
+
 export async function handleRequest(request: Request, deps: HandlerDeps): Promise<Response> {
   const url = new URL(request.url);
   const path = url.pathname.replace(/\/+$/, "") || "/";
@@ -805,6 +1110,15 @@ export async function handleRequest(request: Request, deps: HandlerDeps): Promis
   }
   if (request.method === "GET" && path === "/v1/ads/segments") {
     return handleGetAdSegments(url, deps);
+  }
+  if (request.method === "GET" && path === "/v1/videos/chapters") {
+    return handleGetVideoChapters(url, deps);
+  }
+  if (request.method === "POST" && path === "/v1/videos/chapters") {
+    return handlePostVideoChapters(request, deps);
+  }
+  if (request.method === "POST" && path === "/v1/voice/transcribe") {
+    return handleVoiceTranscribe(request, deps);
   }
 
   return jsonResponse({ error: "Маршрут не найден." }, 404);

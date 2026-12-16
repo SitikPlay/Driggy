@@ -78,6 +78,7 @@ public final class DriggyConfig {
     public static final String KEY_HIDE_TOP_LIVE = "hide_top_live_button";
     public static final String KEY_HIDE_PHOTOS = "hide_photos";
     public static final String KEY_HIDE_SHOP = "hide_shop_commerce";
+    public static final String KEY_HIDE_AI_CONTENT = "hide_ai_content";
 
     public static final String KEY_HIDE_PAUSE_SEARCH = "hide_pause_search";
     public static final String KEY_CLEAN_SHARE_LINKS = "clean_share_links";
@@ -85,6 +86,8 @@ public final class DriggyConfig {
     public static final String KEY_COMMENT_REPOST = "comment_repost";
     public static final String KEY_REPORT_AD_SHARE = "report_ad_share";
     public static final String KEY_AI_AUTO_AD_SKIP = "ai_auto_ad_skip";
+    public static final String KEY_VIDEO_CHAPTERS = "video_chapters";
+    public static final String KEY_RUSSIAN_VOICE_SEARCH = "russian_voice_search";
     public static final String KEY_FOCUS_LIMIT_MIN = "focus_limit_min";
 
     private static final String KEY_SKIN_PAGE = "skin_page";
@@ -124,6 +127,7 @@ public final class DriggyConfig {
     private static volatile Boolean cachedHideTopLive;
     private static volatile Boolean cachedHidePhotos;
     private static volatile Boolean cachedHideShop;
+    private static volatile Boolean cachedHideAiContent;
     private static volatile Boolean cachedAlwaysSeekbar;
     private static volatile Boolean cachedSpeedLock;
     private static volatile Boolean cachedAntiDoubleLike;
@@ -134,6 +138,8 @@ public final class DriggyConfig {
     private static volatile Boolean cachedCommentRepost;
     private static volatile Boolean cachedReportAdShare;
     private static volatile Boolean cachedAiAutoAdSkip;
+    private static volatile Boolean cachedVideoChapters;
+    private static volatile Boolean cachedRussianVoiceSearch;
     private static volatile Integer cachedFocusLimitMin;
     private static volatile Boolean cachedBadgesEnabled;
     private static volatile String cachedPrimaryBadgeId;
@@ -192,6 +198,7 @@ public final class DriggyConfig {
             ed.putBoolean(KEY_HIDE_TOP_LIVE, false);
             ed.putBoolean(KEY_HIDE_PHOTOS, false);
             ed.putBoolean(KEY_HIDE_SHOP, false);
+            ed.putBoolean(KEY_HIDE_AI_CONTENT, false);
             ed.putBoolean(KEY_ALWAYS_SEEKBAR, true);
             ed.putBoolean(KEY_SPEED_LOCK, true);
             ed.putBoolean(KEY_ANTI_DOUBLE_LIKE, false);
@@ -202,6 +209,8 @@ public final class DriggyConfig {
             ed.putBoolean(KEY_COMMENT_REPOST, true);
             ed.putBoolean(KEY_REPORT_AD_SHARE, true);
             ed.putBoolean(KEY_AI_AUTO_AD_SKIP, true);
+            ed.putBoolean(KEY_VIDEO_CHAPTERS, true);
+            ed.putBoolean(KEY_RUSSIAN_VOICE_SEARCH, true);
             ed.putInt(KEY_FOCUS_LIMIT_MIN, 0);
             ed.putBoolean(KEY_INITIALIZED, true);
             ed.apply();
@@ -346,6 +355,10 @@ public final class DriggyConfig {
         return readCachedBool(cachedHideShop, KEY_HIDE_SHOP, false, v -> cachedHideShop = v);
     }
 
+    public static boolean hideAiContent() {
+        return readCachedBool(cachedHideAiContent, KEY_HIDE_AI_CONTENT, false, v -> cachedHideAiContent = v);
+    }
+
     public static boolean alwaysSeekbar() {
         return readCachedBool(cachedAlwaysSeekbar, KEY_ALWAYS_SEEKBAR, true, v -> cachedAlwaysSeekbar = v);
     }
@@ -412,6 +425,14 @@ public final class DriggyConfig {
 
     public static boolean aiAutoAdSkip() {
         return readCachedBool(cachedAiAutoAdSkip, KEY_AI_AUTO_AD_SKIP, true, v -> cachedAiAutoAdSkip = v);
+    }
+
+    public static boolean videoChaptersEnabled() {
+        return readCachedBool(cachedVideoChapters, KEY_VIDEO_CHAPTERS, true, v -> cachedVideoChapters = v);
+    }
+
+    public static boolean russianVoiceSearch() {
+        return readCachedBool(cachedRussianVoiceSearch, KEY_RUSSIAN_VOICE_SEARCH, true, v -> cachedRussianVoiceSearch = v);
     }
 
     public static boolean googleAuthFallback() {
@@ -629,6 +650,7 @@ public final class DriggyConfig {
         cachedHideTopLive = null;
         cachedHidePhotos = null;
         cachedHideShop = null;
+        cachedHideAiContent = null;
         cachedAlwaysSeekbar = null;
         cachedSpeedLock = null;
         cachedAntiDoubleLike = null;
@@ -639,6 +661,8 @@ public final class DriggyConfig {
         cachedCommentRepost = null;
         cachedReportAdShare = null;
         cachedAiAutoAdSkip = null;
+        cachedVideoChapters = null;
+        cachedRussianVoiceSearch = null;
         cachedFocusLimitMin = null;
         cachedBadgesEnabled = null;
         cachedPrimaryBadgeId = null;

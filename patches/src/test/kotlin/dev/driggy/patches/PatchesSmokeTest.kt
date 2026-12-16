@@ -868,6 +868,55 @@ class PatchesSmokeTest {
         assertTrue(ktsCalls.contains("Ldev/driggy/tiktok/ShareHook;->onShareConfigCreated"))
     }
 
+    @Test
+    fun `voice search patch hooks ISearchDynamicService delegate launch and enabled check`() {
+        val delegateSmali = """
+            .class public final LX/0TestVoiceDelegate;
+            .super Ljava/lang/Object;
+            .implements Lcom/ss/android/ugc/aweme/search/ISearchDynamicService;
+
+            .method public constructor <init>()V
+                .registers 2
+                invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+                const-string v0, "com.ss.android.ugc.aweme.search.core.communicate.SearchDynamicServiceImpl"
+                return-void
+            .end method
+
+            .method public LIZ(Landroid/app/Activity;Landroidx/fragment/app/Fragment;Ljava/util/HashMap;ZLjava/lang/Object;Ljava/lang/String;I)V
+                .registers 16
+                return-void
+            .end method
+
+            .method public LIZLLL()Z
+                .registers 2
+                const/4 v0, 0x0
+                return v0
+            .end method
+        """.trimIndent()
+
+        val dexBytes = assembleSmaliToDexBytes("TestVoiceDelegate.smali" to delegateSmali)
+        val entry = DexEntry("classes10.dex", dexBytes, Opcodes.forApi(26))
+        val ctx = PatchExecutionContext(listOf(entry))
+
+        val outcome = VoiceSearchPatch.apply(ctx)
+        assertEquals(PatchOutcome.Status.APPLIED, outcome.status)
+        assertEquals(2, outcome.replacements)
+
+        val rebuiltCtx = PatchExecutionContext(listOf(DexEntry("classes10.dex", entry.rebuildIfDirty(), Opcodes.forApi(26))))
+        val cls = rebuiltCtx.dexEntries.first().classes().first { it.type == "LX/0TestVoiceDelegate;" }
+        val launchCalls = cls.methods.first { it.name == "LIZ" }.implementation!!.instructions
+            .filterIsInstance<ReferenceInstruction>()
+            .mapNotNull { it.reference as? MethodReference }
+            .map { "${it.definingClass}->${it.name}" }
+        assertTrue(launchCalls.contains("Ldev/driggy/tiktok/VoiceSearchHook;->onStartVoiceSearch"))
+
+        val enabledCalls = cls.methods.first { it.name == "LIZLLL" }.implementation!!.instructions
+            .filterIsInstance<ReferenceInstruction>()
+            .mapNotNull { it.reference as? MethodReference }
+            .map { "${it.definingClass}->${it.name}" }
+        assertTrue(enabledCalls.contains("Ldev/driggy/tiktok/VoiceSearchHook;->forcedIsVoiceEnabled"))
+    }
+
     private fun buildMinimalTikTokManifest(): ByteArray {
         val strings = listOf(
             "minSdkVersion",

@@ -50,6 +50,10 @@ public final class FeedHook {
     private static volatile boolean commerceListChecked;
     private static volatile Method cachedCommerceAuthGetter;
     private static volatile boolean commerceAuthChecked;
+    private static volatile Method cachedAigcInfoGetter;
+    private static volatile boolean aigcInfoChecked;
+    private static volatile Method cachedModAigcInfoGetter;
+    private static volatile boolean modAigcInfoChecked;
 
     private FeedHook() {}
 
@@ -83,9 +87,10 @@ public final class FeedHook {
         final boolean shortClips = DriggyConfig.hideShortClips();
         final boolean reposts = DriggyConfig.hideReposts();
         final boolean autoDub = DriggyConfig.hideAutoDub();
+        final boolean aiContent = DriggyConfig.hideAiContent();
 
         boolean anyEnabled() {
-            return ads || live || photos || shop || shortClips || reposts || autoDub;
+            return ads || live || photos || shop || shortClips || reposts || autoDub || aiContent;
         }
     }
 
@@ -131,6 +136,7 @@ public final class FeedHook {
         if (cfg.shortClips && isUnderShortDuration(aweme)) return true;
         if (cfg.reposts && isUserRepost(aweme)) return true;
         if (cfg.autoDub && hasAiDubTrack(aweme)) return true;
+        if (cfg.aiContent && isAiGeneratedContent(aweme)) return true;
         return false;
     }
 
@@ -261,6 +267,55 @@ public final class FeedHook {
             if (audio == null) return false;
             List<?> tts = audio.getTtsInfos();
             return tts != null && !tts.isEmpty();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * Проверяет штатные AIGC-структуры TikTok ({@code Aweme.getAigcInfo()} и
+     * {@code Aweme.getModerationAigcInfo()}) на пометку контента, созданного ИИ.
+     */
+    static boolean isAiGeneratedContent(Aweme aweme) {
+        if (aweme == null) return false;
+        try {
+            Object aigc = invokeZeroArg(resolveAigcInfoGetter(), aweme);
+            if (aigc != null) {
+                if (readIntMethod(aigc, "getAIGCLabelType") > 0) return true;
+                if (readIntField(aigc, "AIGCLabelType") > 0) return true;
+                if (readBoolField(aigc, "createByAI")) return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            Object modAigc = invokeZeroArg(resolveModAigcInfoGetter(), aweme);
+            if (modAigc != null) {
+                if (readBoolMethod(modAigc, "isSuspectedAI")) return true;
+                if (readIntField(modAigc, "aigcSpecialLabel") > 0) return true;
+                if (readIntField(modAigc, "moderationAigcLabelType") > 0) return true;
+                if (readIntField(modAigc, "moderationUserLabelStatus") > 0) return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    private static int readIntField(Object target, String fieldName) {
+        try {
+            java.lang.reflect.Field f = target.getClass().getDeclaredField(fieldName);
+            f.setAccessible(true);
+            Object v = f.get(target);
+            return v instanceof Number ? ((Number) v).intValue() : 0;
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    private static boolean readBoolField(Object target, String fieldName) {
+        try {
+            java.lang.reflect.Field f = target.getClass().getDeclaredField(fieldName);
+            f.setAccessible(true);
+            return Boolean.TRUE.equals(f.get(target));
         } catch (Throwable ignored) {
             return false;
         }
@@ -438,5 +493,29 @@ public final class FeedHook {
             }
         }
         return cachedAnchorsGetter;
+    }
+
+    private static Method resolveAigcInfoGetter() {
+        if (!aigcInfoChecked) {
+            synchronized (FeedHook.class) {
+                if (!aigcInfoChecked) {
+                    cachedAigcInfoGetter = resolveOptionalAwemeMethod("getAigcInfo");
+                    aigcInfoChecked = true;
+                }
+            }
+        }
+        return cachedAigcInfoGetter;
+    }
+
+    private static Method resolveModAigcInfoGetter() {
+        if (!modAigcInfoChecked) {
+            synchronized (FeedHook.class) {
+                if (!modAigcInfoChecked) {
+                    cachedModAigcInfoGetter = resolveOptionalAwemeMethod("getModerationAigcInfo");
+                    modAigcInfoChecked = true;
+                }
+            }
+        }
+        return cachedModAigcInfoGetter;
     }
 }

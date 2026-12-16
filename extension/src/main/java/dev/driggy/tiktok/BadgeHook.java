@@ -389,6 +389,27 @@ public final class BadgeHook {
         return isAdminAccount(current);
     }
 
+    /** Возвращает {@code true}, если у текущего аккаунта есть значок {@code tester} или {@code developer}. */
+    public static boolean isCurrentUserTesterOrDeveloper(Context context) {
+        String uid = resolveSelfUidFast();
+        if (uid == null || uid.trim().isEmpty()) return false;
+        List<BadgeDef> badges = badgesForUid(context, uid);
+        for (BadgeDef def : badges) {
+            if ("tester".equals(def.id) || "developer".equals(def.id)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static String currentUidForActions() {
+        SeenProfile current = readCurrentAccount();
+        if (current != null && current.uid != null && !current.uid.isEmpty()) {
+            return current.uid;
+        }
+        return resolveSelfUidFast();
+    }
+
     // ------------------- Перехват имён на уровне моделей
 
     public static String getNickname(User user) {

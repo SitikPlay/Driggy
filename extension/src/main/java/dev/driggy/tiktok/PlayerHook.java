@@ -181,6 +181,8 @@ public final class PlayerHook {
                 return;
             }
 
+            VideoChaptersHelper.onCellBound(cell, aweme, aid, durationMs, gen);
+
             if (!DriggyConfig.aiAutoAdSkip()) {
                 return;
             }
@@ -257,7 +259,11 @@ public final class PlayerHook {
      * автоматически перематывает рекламный отрезок или пролистывает полностью рекламное видео.
      */
     public static void onVideoProgress(Object cell, String aid, long currentMs, long durationMs) {
-        if (cell == null || aid == null || aid.isEmpty() || !DriggyConfig.aiAutoAdSkip()) {
+        if (cell == null || aid == null || aid.isEmpty()) {
+            return;
+        }
+        VideoChaptersHelper.onProgress(cell, aid, currentMs);
+        if (!DriggyConfig.aiAutoAdSkip()) {
             return;
         }
         try {
@@ -318,12 +324,26 @@ public final class PlayerHook {
         }
     }
 
-    private static List<AdAiClient.FrameSample> extractFramesForAi(
+    static long currentPlaybackGen() {
+        return ACTIVE_PLAYBACK_GEN.get();
+    }
+
+    static List<AdAiClient.FrameSample> extractFramesForAi(
             List<String> videoUrls,
             long durationMs,
             long expectedGen
     ) {
+        return extractFramesForAi(videoUrls, durationMs, expectedGen, new int[]{8, 24, 41, 58, 75, 91});
+    }
+
+    static List<AdAiClient.FrameSample> extractFramesForAi(
+            List<String> videoUrls,
+            long durationMs,
+            long expectedGen,
+            int[] pcts
+    ) {
         List<AdAiClient.FrameSample> out = new ArrayList<AdAiClient.FrameSample>();
+        if (videoUrls == null || pcts == null) return out;
         int maxUrls = Math.min(videoUrls.size(), 2);
         for (int uIdx = 0; uIdx < maxUrls && out.isEmpty(); uIdx++) {
             if (expectedGen != ACTIVE_PLAYBACK_GEN.get()) return out;
@@ -337,7 +357,6 @@ public final class PlayerHook {
                 } else {
                     mmr.setDataSource(url);
                 }
-                int[] pcts = {8, 24, 41, 58, 75, 91};
                 for (int pct : pcts) {
                     if (expectedGen != ACTIVE_PLAYBACK_GEN.get()) break;
                     long tsMs = (durationMs * pct) / 100L;
@@ -397,7 +416,7 @@ public final class PlayerHook {
         }
     }
 
-    private static long queryPlayerPositionMs(Object cell) {
+    static long queryPlayerPositionMs(Object cell) {
         try {
             Object playerAbility = readFieldHierarchy(cell, "T");
             if (playerAbility == null) return -1L;
@@ -408,7 +427,7 @@ public final class PlayerHook {
         }
     }
 
-    private static void seekPercent(final Object cell, final float percent) {
+    static void seekPercent(final Object cell, final float percent) {
         new Handler(Looper.getMainLooper()).post(new Runnable() {
             @Override
             public void run() {
@@ -455,7 +474,7 @@ public final class PlayerHook {
         });
     }
 
-    private static Object readFieldHierarchy(Object target, String fieldName) {
+    static Object readFieldHierarchy(Object target, String fieldName) {
         Class<?> cls = target.getClass();
         while (cls != null && cls != Object.class) {
             try {

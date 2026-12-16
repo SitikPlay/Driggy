@@ -296,3 +296,155 @@ test("ads auto-analyze calls AI once on timestamped frames and caches negative/p
   assert.equal(secondJson.segments.length, 1);
   assert.equal(aiCalls, 1);
 });
+
+test("video chapters restrict creation/edits to tester or developer and are readable by everyone", async () => {
+  const chapterStore = new Map();
+  const badges = [
+    { uid: "7703223534797898774", badge_id: "tester" },
+    { uid: "111222333444", badge_id: "developer" },
+  ];
+  const deps = {
+    env: { AI_API_KEY: "test-key", ADMIN_SECRET: "secret6" },
+    analyzeWithAi: async (input) => {
+      assert.ok(Array.isArray(input.extraParts) && input.extraParts.length >= 2);
+      return {
+        model: "gemini-flash-lite-latest",
+        is_ad: false,
+        ad_type: "",
+        brand: "",
+        summary: "Разделено на 2 части",
+        confidence: 0.9,
+        raw: {
+          chapters: [
+            { start_ms: 0, end_ms: 12000, title: "Завязка" },
+            { start_ms: 12000, end_ms: 30000, title: "Развязка" },
+          ],
+        },
+      };
+    },
+    query: async (sql, params = []) => {
+      if (sql.includes("FROM user_badges") && sql.includes("tester")) {
+        const uid = String(params[0] || "");
+        return {
+          rows: badges
+            .filter((b) => b.uid === uid && (b.badge_id === "tester" || b.badge_id === "developer"))
+            .map((b) => ({ badge_id: b.badge_id })),
+        };
+      }
+      if (sql.includes("INSERT INTO video_chapters")) {
+        chapterStore.set(params[0], {
+          aweme_id: params[0],
+          duration_ms: params[1],
+          chapters: JSON.parse(params[2]),
+          ai_model: params[4],
+          updated_at: "2026-12-16T12:00:00Z",
+        });
+        return { rows: [] };
+      }
+      if (sql.includes("FROM video_chapters")) {
+        const row = chapterStore.get(params[0]);
+        return { rows: row ? [row] : [] };
+      }
+      return { rows: [] };
+    },
+  };
+
+  // Обычный пользователь не может создавать/менять части
+  const denied = await handleRequest(
+    new Request("https://fn.example/v1/videos/chapters", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        uid: "9999999999",
+        aweme_id: "744000123",
+        duration_ms: 30000,
+        frames: [{ ts_ms: 1000, image_base64: "/9j/4AAQ" }],
+      }),
+    }),
+    deps,
+  );
+  assert.equal(denied.status, 403);
+
+  // Тестер генерирует части через ИИ
+  const created = await handleRequest(
+    new Request("https://fn.example/v1/videos/chapters", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        uid: "7703223534797898774",
+        aweme_id: "744000123",
+        duration_ms: 30000,
+        frames: [{ ts_ms: 1000, image_base64: "/9j/4AAQ" }],
+      }),
+    }),
+    deps,
+  );
+  assert.equal(created.status, 200);
+  const createdJson = await created.json();
+  assert.equal(createdJson.chapters.length, 2);
+
+  // Разработчик может отредактировать части вручную
+  const edited = await handleRequest(
+    new Request("https://fn.example/v1/videos/chapters", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        uid: "111222333444",
+        aweme_id: "744000123",
+        duration_ms: 30000,
+        mode: "save",
+        chapters: [{ start_ms: 0, end_ms: 15000, title: "Интро" }],
+      }),
+    }),
+    deps,
+  );
+  assert.equal(edited.status, 200);
+
+  // Просмотр частей доступен всем без UID
+  const publicRead = await handleRequest(
+    new Request("https://fn.example/v1/videos/chapters?aweme_id=744000123"),
+    deps,
+  );
+  assert.equal(publicRead.status, 200);
+  const pubJson = await publicRead.json();
+  assert.equal(pubJson.has_chapters, true);
+  assert.equal(pubJson.chapters[0].title, "Интро");
+});
+
+test("voice transcribe returns clean Russian search query from audio via Gemini", async () => {
+  const audioBytes = Buffer.alloc(512, 7);
+  const deps = {
+    env: { AI_API_KEY: "test-key" },
+    query: async () => ({ rows: [] }),
+    analyzeWithAi: async (input) => {
+      assert.equal(input.mimeType, "audio/mp4");
+      assert.equal(input.base64, audioBytes.toString("base64"));
+      return {
+        model: "gemini-flash-lite-latest",
+        is_ad: null,
+        ad_type: "",
+        brand: "",
+        summary: "",
+        confidence: 0.96,
+        raw: { query: "«Смешные котики под музыку.»", confidence: 0.96 },
+      };
+    },
+  };
+
+  const res = await handleRequest(
+    new Request("https://fn.example/v1/voice/transcribe", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        audio_base64: audioBytes.toString("base64"),
+        mime_type: "audio/m4a",
+        lang: "ru-RU",
+      }),
+    }),
+    deps,
+  );
+  assert.equal(res.status, 200);
+  const json = await res.json();
+  assert.equal(json.ok, true);
+  assert.equal(json.query, "Смешные котики под музыку");
+});

@@ -26,6 +26,7 @@ object DriggyPatches {
         ShareAdPatch,
         ComposeSettingsRowPatch,
         LoadingShapesPatch,
+        VoiceSearchPatch,
     )
 
     fun byIds(disabledIds: Set<String> = emptySet()): List<BytecodePatch> =

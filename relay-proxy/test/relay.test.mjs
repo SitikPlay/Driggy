@@ -158,3 +158,38 @@ test("relay forwards POST /v1/ads/auto-analyze route to upstream", async () => {
   assert.equal(seenUrl, "https://example.invalid/v1/ads/auto-analyze");
   assert.equal(res.statusCode, 200);
 });
+
+test("relay forwards /v1/videos/chapters and /v1/voice/transcribe routes", async () => {
+  const seen = [];
+  const req1 = Readable.from([]);
+  req1.url = "/v1/videos/chapters?aweme_id=744000123";
+  req1.method = "GET";
+  req1.headers = {};
+  const res1 = makeMockRes();
+  await forwardNodeHttp(req1, res1, {
+    upstreamUrl: "https://example.invalid",
+    fetchImpl: async (url) => {
+      seen.push(url);
+      return new Response(JSON.stringify({ ok: true, chapters: [] }), { status: 200 });
+    },
+  });
+  assert.equal(res1.statusCode, 200);
+
+  const req2 = Readable.from([Buffer.from(JSON.stringify({ audio_base64: "AAAA", mime_type: "audio/mp4" }))]);
+  req2.url = "/v1/voice/transcribe";
+  req2.method = "POST";
+  req2.headers = { "content-type": "application/json" };
+  const res2 = makeMockRes();
+  await forwardNodeHttp(req2, res2, {
+    upstreamUrl: "https://example.invalid",
+    fetchImpl: async (url) => {
+      seen.push(url);
+      return new Response(JSON.stringify({ ok: true, query: "привет" }), { status: 200 });
+    },
+  });
+  assert.equal(res2.statusCode, 200);
+  assert.deepEqual(seen, [
+    "https://example.invalid/v1/videos/chapters?aweme_id=744000123",
+    "https://example.invalid/v1/voice/transcribe",
+  ]);
+});

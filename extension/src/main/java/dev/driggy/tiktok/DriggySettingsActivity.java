@@ -1108,12 +1108,16 @@ public final class DriggySettingsActivity extends Activity {
                 "Разблокирует кнопку загрузки, даже если автор её скрыл"));
         addGroupedSection(parent, dlItems);
 
-        addSectionHeader(parent, "Обучение ИИ-фильтра рекламы");
+        addSectionHeader(parent, "Бета-функции и ИИ-реклама");
         List<GroupItem> aiItems = new ArrayList<GroupItem>();
         aiItems.add(featureItem(DriggyMd3.ShapeKind.CLOVER, DriggyMd3.GlyphKind.FEED,
                 DriggyConfig.KEY_REPORT_AD_SHARE, true,
                 "«Сообщить о рекламе» в Поделиться",
                 "Кнопка в начале меню Поделиться: вырезка клипа от/до сек для обучения фильтра рекламы"));
+        aiItems.add(featureItem(DriggyMd3.ShapeKind.SCALLOP, DriggyMd3.GlyphKind.PLAY,
+                DriggyConfig.KEY_VIDEO_CHAPTERS, true,
+                "Части видео (ИИ-главы, Бета)",
+                "Зрители видят готовые части над видео; создавать и менять части могут «Тестер» и «Разработчик»"));
         addGroupedSection(parent, aiItems);
     }
 
@@ -1142,6 +1146,10 @@ public final class DriggySettingsActivity extends Activity {
                 DriggyConfig.KEY_HIDE_AUTO_DUB, false,
                 "Скрывать авто-дубляж ИИ",
                 "Отсеивает видео с автоматической нейросетевой переозвучкой"));
+        items.add(featureItem(DriggyMd3.ShapeKind.SCALLOP, DriggyMd3.GlyphKind.SHIELD,
+                DriggyConfig.KEY_HIDE_AI_CONTENT, false,
+                "Скрывать ИИ-контент (AIGC)",
+                "Отсеивает ролики с пометкой «Создано ИИ» или подозрением на ИИ-генерацию"));
         items.add(featureItem(DriggyMd3.ShapeKind.GEM, DriggyMd3.GlyphKind.LIVE,
                 DriggyConfig.KEY_HIDE_TOP_LIVE, false,
                 "Убрать кнопку LIVE",
@@ -1219,6 +1227,10 @@ public final class DriggySettingsActivity extends Activity {
                 DriggyConfig.KEY_COPY_COMMENTS, true,
                 "Копирование текста комментариев",
                 "Открывает выбор и копирование текста по долгому нажатию"));
+        items.add(featureItem(DriggyMd3.ShapeKind.SCALLOP, DriggyMd3.GlyphKind.MIC,
+                DriggyConfig.KEY_RUSSIAN_VOICE_SEARCH, true,
+                "Русский голосовой поиск (Gemini Audio)",
+                "Заменяет сломанный голосовой ввод в поиске TikTok на распознавание русской речи через ИИ"));
         items.add(featureItem(DriggyMd3.ShapeKind.GEM, DriggyMd3.GlyphKind.REPOST,
                 DriggyConfig.KEY_COMMENT_REPOST, true,
                 "Репост комментариев",
@@ -2256,7 +2268,7 @@ public final class DriggySettingsActivity extends Activity {
         LinearLayout verCard = makeSectionCard();
 
         TextView verTitle = new TextView(this);
-        verTitle.setText("Driggy для TikTok " + tiktokVersion);
+        verTitle.setText("Driggy Beta для TikTok " + tiktokVersion);
         verTitle.setTextColor(m3.onSurface);
         verTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
         verTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
