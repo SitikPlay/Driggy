@@ -35,6 +35,7 @@ final class AdClipTrimmer {
     private static final String TAG = "DriggyAdTrim";
     private static final int MAX_DOWNLOAD_BYTES = 56 * 1024 * 1024;
     private static final int MAX_CLIP_BYTES = 3 * 1024 * 1024; // с запасом под Base64 < 4.5 МБ (лимит serverless-прокси)
+    private static volatile String cachedUserAgent;
 
     static final class TrimmedClip {
         final boolean ok;
@@ -127,14 +128,14 @@ final class AdClipTrimmer {
         }
     }
 
-    private static boolean downloadUrlToFile(String rawUrl, File target) throws Exception {
+    static boolean downloadUrlToFile(String rawUrl, File target) throws Exception {
         String current = rawUrl;
         for (int hops = 0; hops < 4; hops++) {
             HttpURLConnection conn = (HttpURLConnection) new URL(current).openConnection();
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(10000);
             conn.setReadTimeout(20000);
-            conn.setRequestProperty("User-Agent", "com.zhiliaoapp.musically/2024801040 (Android)");
+            conn.setRequestProperty("User-Agent", resolveUserAgent());
             int code = conn.getResponseCode();
             if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
                 String loc = conn.getHeaderField("Location");
@@ -167,7 +168,22 @@ final class AdClipTrimmer {
         return false;
     }
 
+    static boolean extractAudioTrack(File src, File dst) {
+        return remuxTracks(src, dst, false, true, 0L, 600_000L);
+    }
+
     private static boolean trimMp4WithMuxer(File src, File dst, long startMs, long endMs) {
+        return remuxTracks(src, dst, true, true, startMs, endMs);
+    }
+
+    private static boolean remuxTracks(
+            File src,
+            File dst,
+            boolean includeVideo,
+            boolean includeAudio,
+            long startMs,
+            long endMs
+    ) {
         MediaExtractor extractor = null;
         MediaMuxer muxer = null;
         boolean muxerStarted = false;
@@ -186,7 +202,10 @@ final class AdClipTrimmer {
                 dstTrackMap[i] = -1;
                 MediaFormat format = extractor.getTrackFormat(i);
                 String mime = format.getString(MediaFormat.KEY_MIME);
-                if (mime == null || (!mime.startsWith("video/") && !mime.startsWith("audio/"))) {
+                if (mime == null) continue;
+                boolean take = (includeVideo && mime.startsWith("video/"))
+                        || (includeAudio && mime.startsWith("audio/"));
+                if (!take) {
                     continue;
                 }
                 if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
@@ -204,7 +223,9 @@ final class AdClipTrimmer {
 
             long startUs = Math.max(0L, startMs) * 1000L;
             long endUs = Math.max(startUs + 500_000L, endMs * 1000L);
-            extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+            if (startUs > 0L) {
+                extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+            }
 
             ByteBuffer buffer = ByteBuffer.allocate(maxBufSize);
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
@@ -239,7 +260,7 @@ final class AdClipTrimmer {
             }
             return samplesWritten > 0;
         } catch (Throwable t) {
-            Log.w(TAG, "MediaMuxer trim fallback", t);
+            Log.w(TAG, "MediaMuxer remux fallback", t);
             return false;
         } finally {
             if (muxer != null) {
@@ -286,5 +307,25 @@ final class AdClipTrimmer {
             }
         }
         return out.toByteArray();
+    }
+
+    private static String resolveUserAgent() {
+        String existing = cachedUserAgent;
+        if (existing != null) return existing;
+        long verCode = 2024802040L;
+        try {
+            Context ctx = AppContext.get();
+            if (ctx != null) {
+                android.content.pm.PackageInfo info = ctx.getPackageManager()
+                        .getPackageInfo(ctx.getPackageName(), 0);
+                if (info != null && info.versionCode > 0) {
+                    verCode = info.versionCode;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        String ua = "com.zhiliaoapp.musically/" + verCode + " (Android)";
+        cachedUserAgent = ua;
+        return ua;
     }
 }

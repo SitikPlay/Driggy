@@ -13,11 +13,6 @@ import android.util.Log;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.ByteArrayOutputStream;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -164,92 +159,26 @@ final class AdAiClient {
         if (awemeId == null || awemeId.trim().isEmpty()) {
             return Collections.emptyList();
         }
-        String baseUrl = DriggyConfig.backendBaseUrl();
-        if (baseUrl.isEmpty() || !baseUrl.startsWith("https://")) {
+        if (DriggyConfig.apiBaseUrls().isEmpty()) {
             return Collections.emptyList();
         }
         List<AdSegment> out = new ArrayList<AdSegment>();
-        HttpURLConnection conn = null;
         try {
             String q = URLEncoder.encode(awemeId.trim(), "UTF-8");
-            conn = BadgeSyncClient.openDirectConnection(
+            BadgeSyncClient.HttpResult res = BadgeSyncClient.executeGetWithFailover(
                     AppContext.get(),
-                    baseUrl + "/v1/ads/segments?aweme_id=" + q
+                    "/v1/ads/segments?aweme_id=" + q,
+                    null,
+                    null,
+                    6000,
+                    9000
             );
-            conn.setRequestMethod("GET");
-            conn.setConnectTimeout(5000);
-            conn.setReadTimeout(7000);
-            conn.setRequestProperty("Accept", "application/json");
-            if (conn.getResponseCode() >= 200 && conn.getResponseCode() < 300) {
-                JSONObject json = new JSONObject(readUtf8(conn.getInputStream()));
+            if (res.is2xx() && !res.body.isEmpty()) {
+                JSONObject json = new JSONObject(res.body);
                 parseSegmentsInto(json.optJSONArray("segments"), out);
             }
         } catch (Throwable t) {
             Log.w(TAG, "Не удалось получить сегменты рекламы", t);
-        } finally {
-            if (conn != null) conn.disconnect();
-        }
-        return out;
-    }
-
-    static List<AdSegment> autoAnalyzeFramesSync(
-            String awemeId,
-            String authorUid,
-            long durationMs,
-            String caption,
-            List<FrameSample> frames
-    ) {
-        if (awemeId == null || awemeId.trim().isEmpty() || frames == null || frames.isEmpty()) {
-            return Collections.emptyList();
-        }
-        String baseUrl = DriggyConfig.backendBaseUrl();
-        if (baseUrl.isEmpty() || !baseUrl.startsWith("https://")) {
-            return Collections.emptyList();
-        }
-        List<AdSegment> out = new ArrayList<AdSegment>();
-        HttpURLConnection conn = null;
-        try {
-            JSONObject body = new JSONObject();
-            body.put("aweme_id", awemeId.trim());
-            body.put("author_uid", authorUid != null ? authorUid.trim() : "");
-            body.put("duration_ms", Math.max(1000L, durationMs));
-            body.put("caption", caption != null ? caption.trim() : "");
-            JSONArray frameArr = new JSONArray();
-            for (FrameSample fs : frames) {
-                if (fs == null || fs.jpegBase64 == null || fs.jpegBase64.isEmpty()) continue;
-                JSONObject fObj = new JSONObject();
-                fObj.put("ts_ms", Math.max(0L, fs.tsMs));
-                fObj.put("image_base64", fs.jpegBase64);
-                frameArr.put(fObj);
-            }
-            if (frameArr.length() == 0) return Collections.emptyList();
-            body.put("frames", frameArr);
-
-            byte[] payloadBytes = body.toString().getBytes(StandardCharsets.UTF_8);
-            conn = BadgeSyncClient.openDirectConnection(
-                    AppContext.get(),
-                    baseUrl + "/v1/ads/auto-analyze"
-            );
-            conn.setRequestMethod("POST");
-            conn.setDoOutput(true);
-            conn.setConnectTimeout(6000);
-            conn.setReadTimeout(20000);
-            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-            conn.setRequestProperty("Accept", "application/json");
-            conn.setFixedLengthStreamingMode(payloadBytes.length);
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(payloadBytes);
-                os.flush();
-            }
-
-            if (conn.getResponseCode() >= 200 && conn.getResponseCode() < 300) {
-                JSONObject json = new JSONObject(readUtf8(conn.getInputStream()));
-                parseSegmentsInto(json.optJSONArray("segments"), out);
-            }
-        } catch (Throwable t) {
-            Log.w(TAG, "Не удалось выполнить авто-ИИ анализ рекламы", t);
-        } finally {
-            if (conn != null) conn.disconnect();
         }
         return out;
     }
@@ -281,8 +210,7 @@ final class AdAiClient {
             byte[] clipBytes,
             String mimeType
     ) {
-        String baseUrl = DriggyConfig.backendBaseUrl();
-        if (baseUrl.isEmpty() || !baseUrl.startsWith("https://")) {
+        if (DriggyConfig.apiBaseUrls().isEmpty()) {
             return new ReportResult(false, "", false, null, "", "", "", null, "",
                     "Сервер разметки рекламы не настроен.");
         }
@@ -291,7 +219,6 @@ final class AdAiClient {
                     "Не удалось определить ID видео (aweme_id).");
         }
 
-        HttpURLConnection conn = null;
         try {
             JSONObject body = new JSONObject();
             body.put("aweme_id", awemeId.trim());
@@ -306,27 +233,17 @@ final class AdAiClient {
             body.put("video_base64", b64);
 
             byte[] payloadBytes = body.toString().getBytes(StandardCharsets.UTF_8);
-            conn = BadgeSyncClient.openDirectConnection(
+            BadgeSyncClient.HttpResult res = BadgeSyncClient.executePostWithFailover(
                     AppContext.get(),
-                    baseUrl + "/v1/ads/report"
+                    "/v1/ads/report",
+                    payloadBytes,
+                    null,
+                    12000,
+                    70000
             );
-            conn.setRequestMethod("POST");
-            conn.setDoOutput(true);
-            conn.setConnectTimeout(15000);
-            conn.setReadTimeout(70000);
-            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-            conn.setRequestProperty("Accept", "application/json");
-            conn.setFixedLengthStreamingMode(payloadBytes.length);
-
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(payloadBytes);
-                os.flush();
-            }
-
-            int code = conn.getResponseCode();
-            InputStream stream = code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream();
-            String respText = readUtf8(stream);
-            if (code < 200 || code >= 300) {
+            int code = res.code;
+            String respText = res.body;
+            if (!res.is2xx()) {
                 String msg = "Сервер ответил ошибкой HTTP " + code;
                 try {
                     JSONObject errJson = new JSONObject(respText);
@@ -362,9 +279,7 @@ final class AdAiClient {
         } catch (Throwable t) {
             Log.e(TAG, "Ошибка отправки рекламного фрагмента", t);
             return new ReportResult(false, "", false, null, "", "", "", null, "",
-                    "Ошибка сети при отправке: " + t.getMessage());
-        } finally {
-            if (conn != null) conn.disconnect();
+                    "Нет связи с сервером при отправке: " + t.getMessage());
         }
     }
 
@@ -372,33 +287,29 @@ final class AdAiClient {
         if (awemeId == null || awemeId.trim().isEmpty()) {
             return new ChaptersResult(false, 0, Collections.<VideoChapter>emptyList(), "", "Не указан ID видео");
         }
-        String baseUrl = DriggyConfig.backendBaseUrl();
-        if (baseUrl.isEmpty() || !baseUrl.startsWith("https://")) {
+        if (DriggyConfig.apiBaseUrls().isEmpty()) {
             return new ChaptersResult(false, 0, Collections.<VideoChapter>emptyList(), "", "Сервер недоступен");
         }
-        HttpURLConnection conn = null;
         try {
             String q = URLEncoder.encode(awemeId.trim(), "UTF-8");
-            conn = BadgeSyncClient.openDirectConnection(
+            BadgeSyncClient.HttpResult res = BadgeSyncClient.executeGetWithFailover(
                     AppContext.get(),
-                    baseUrl + "/v1/videos/chapters?aweme_id=" + q
+                    "/v1/videos/chapters?aweme_id=" + q,
+                    null,
+                    null,
+                    6000,
+                    9000
             );
-            conn.setRequestMethod("GET");
-            conn.setConnectTimeout(5000);
-            conn.setReadTimeout(7000);
-            conn.setRequestProperty("Accept", "application/json");
-            int code = conn.getResponseCode();
-            if (code >= 200 && code < 300) {
-                JSONObject json = new JSONObject(readUtf8(conn.getInputStream()));
+            int code = res.code;
+            if (res.is2xx() && !res.body.isEmpty()) {
+                JSONObject json = new JSONObject(res.body);
                 List<VideoChapter> chapters = parseChaptersArray(json.optJSONArray("chapters"));
                 return new ChaptersResult(true, code, chapters, json.optString("model", ""), "");
             }
             return new ChaptersResult(false, code, Collections.<VideoChapter>emptyList(), "", "HTTP " + code);
         } catch (Throwable t) {
             Log.w(TAG, "Ошибка загрузки частей видео", t);
-            return new ChaptersResult(false, 0, Collections.<VideoChapter>emptyList(), "", "Ошибка сети");
-        } finally {
-            if (conn != null) conn.disconnect();
+            return new ChaptersResult(false, 0, Collections.<VideoChapter>emptyList(), "", "Ошибка сети при загрузке частей");
         }
     }
 
@@ -475,31 +386,22 @@ final class AdAiClient {
     }
 
     private static ChaptersResult postChaptersJson(JSONObject body) {
-        String baseUrl = DriggyConfig.backendBaseUrl();
-        if (baseUrl.isEmpty() || !baseUrl.startsWith("https://")) {
+        if (DriggyConfig.apiBaseUrls().isEmpty()) {
             return new ChaptersResult(false, 0, Collections.<VideoChapter>emptyList(), "", "Сервер недоступен");
         }
-        HttpURLConnection conn = null;
         try {
             byte[] payloadBytes = body.toString().getBytes(StandardCharsets.UTF_8);
-            conn = BadgeSyncClient.openDirectConnection(
+            BadgeSyncClient.HttpResult res = BadgeSyncClient.executePostWithFailover(
                     AppContext.get(),
-                    baseUrl + "/v1/videos/chapters"
+                    "/v1/videos/chapters",
+                    payloadBytes,
+                    null,
+                    8000,
+                    28000
             );
-            conn.setRequestMethod("POST");
-            conn.setDoOutput(true);
-            conn.setConnectTimeout(7000);
-            conn.setReadTimeout(24000);
-            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-            conn.setRequestProperty("Accept", "application/json");
-            conn.setFixedLengthStreamingMode(payloadBytes.length);
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(payloadBytes);
-                os.flush();
-            }
-            int code = conn.getResponseCode();
-            String respText = readUtf8(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
-            if (code >= 200 && code < 300) {
+            int code = res.code;
+            String respText = res.body;
+            if (res.is2xx()) {
                 JSONObject json = new JSONObject(respText);
                 List<VideoChapter> chapters = parseChaptersArray(json.optJSONArray("chapters"));
                 return new ChaptersResult(true, code, chapters, json.optString("model", ""), "");
@@ -513,9 +415,7 @@ final class AdAiClient {
             return new ChaptersResult(false, code, Collections.<VideoChapter>emptyList(), "", err);
         } catch (Throwable t) {
             Log.w(TAG, "Ошибка запроса ИИ-глав", t);
-            return new ChaptersResult(false, 0, Collections.<VideoChapter>emptyList(), "", "Ошибка сети при обращении к ИИ");
-        } finally {
-            if (conn != null) conn.disconnect();
+            return new ChaptersResult(false, 0, Collections.<VideoChapter>emptyList(), "", "Нет связи с сервером ИИ — проверьте интернет");
         }
     }
 
@@ -539,11 +439,9 @@ final class AdAiClient {
         if (audioBytes == null || audioBytes.length < 128) {
             return new VoiceTranscribeResult(false, "", "", "Аудиозапись слишком короткая");
         }
-        String baseUrl = DriggyConfig.backendBaseUrl();
-        if (baseUrl.isEmpty() || !baseUrl.startsWith("https://")) {
+        if (DriggyConfig.apiBaseUrls().isEmpty()) {
             return new VoiceTranscribeResult(false, "", "", "Сервер голосового поиска недоступен");
         }
-        HttpURLConnection conn = null;
         try {
             JSONObject body = new JSONObject();
             body.put("audio_base64", Base64.encodeToString(audioBytes, Base64.NO_WRAP));
@@ -551,25 +449,17 @@ final class AdAiClient {
             body.put("lang", (lang != null && !lang.isEmpty()) ? lang : "ru-RU");
             byte[] payloadBytes = body.toString().getBytes(StandardCharsets.UTF_8);
 
-            conn = BadgeSyncClient.openDirectConnection(
+            BadgeSyncClient.HttpResult res = BadgeSyncClient.executePostWithFailover(
                     AppContext.get(),
-                    baseUrl + "/v1/voice/transcribe"
+                    "/v1/voice/transcribe",
+                    payloadBytes,
+                    null,
+                    8000,
+                    24000
             );
-            conn.setRequestMethod("POST");
-            conn.setDoOutput(true);
-            conn.setConnectTimeout(7000);
-            conn.setReadTimeout(22000);
-            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-            conn.setRequestProperty("Accept", "application/json");
-            conn.setFixedLengthStreamingMode(payloadBytes.length);
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(payloadBytes);
-                os.flush();
-            }
-
-            int code = conn.getResponseCode();
-            String respText = readUtf8(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
-            if (code >= 200 && code < 300) {
+            int code = res.code;
+            String respText = res.body;
+            if (res.is2xx()) {
                 JSONObject json = new JSONObject(respText);
                 return new VoiceTranscribeResult(
                         json.optBoolean("ok", true),
@@ -587,20 +477,7 @@ final class AdAiClient {
             return new VoiceTranscribeResult(false, "", "", err);
         } catch (Throwable t) {
             Log.w(TAG, "Ошибка распознавания голосового поиска", t);
-            return new VoiceTranscribeResult(false, "", "", "Ошибка сети при распознавании речи");
-        } finally {
-            if (conn != null) conn.disconnect();
+            return new VoiceTranscribeResult(false, "", "", "Нет связи с сервером при распознавании речи");
         }
-    }
-
-    private static String readUtf8(InputStream is) throws Exception {
-        if (is == null) return "";
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        byte[] buf = new byte[4096];
-        int n;
-        while ((n = is.read(buf)) >= 0) {
-            out.write(buf, 0, n);
-        }
-        return new String(out.toByteArray(), StandardCharsets.UTF_8);
     }
 }

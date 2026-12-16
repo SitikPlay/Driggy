@@ -10,10 +10,14 @@ package dev.driggy.tiktok;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.Context;
-import android.graphics.Color;
+import android.graphics.Canvas;
+import android.graphics.ColorFilter;
+import android.graphics.Paint;
+import android.graphics.PixelFormat;
+import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
-import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.InputType;
@@ -21,21 +25,20 @@ import android.text.TextUtils;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.WindowInsets;
 import android.widget.EditText;
 import android.widget.FrameLayout;
-import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
-import android.widget.RelativeLayout;
+import android.widget.SeekBar;
 import android.widget.TextView;
 
 import com.ss.android.ugc.aweme.feed.model.Aweme;
 
 import java.lang.ref.WeakReference;
-import java.lang.reflect.Method;
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -44,21 +47,24 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.WeakHashMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Управляет разделением видеороликов на смысловые части (ИИ-главы):
- * - отображает готовые главы для всех пользователей поверх ролика;
- * - разрешает создание, перегенерацию через ИИ и ручное редактирование частей
- *   пользователям со значком {@code tester} или {@code developer} (бета-функция).
+ * Управляет разделением видеороликов на смысловые части:
+ * - кнопка «Разбить на части» в меню «Поделиться» (редактор с ИИ/вручную для тестеров и список для зрителей);
+ * - маленькие кликабельные точки разделения прямо на строчке видео (SeekBar), по тапу на которые
+ *   плеер перематывается к выбранной части и показывает её название прямо над полосой.
  */
 final class VideoChaptersHelper {
 
     private static final String TAG = "DriggyChapters";
-    private static final String BAR_VIEW_TAG = "DRIGGY_CHAPTER_BAR";
-    private static final int TAG_BOUND_AID = 0x44524341; // "DRCA"
-    private static final long MIN_SPLITTABLE_MS = 7_000L;
+    private static final int TAG_OVERLAY_OBJ = 0x4452434F; // "DRCO"
+    private static final int TAG_TOUCH_ATTACHED = 0x44524354; // "DRCT"
+    private static final String CALLOUT_TAG = "DRIGGY_CHAPTER_CALLOUT";
+    private static final long MIN_CHAPTER_START_THRESHOLD_MS = 500L;
 
     private static final Map<String, List<AdAiClient.VideoChapter>> CHAPTERS_CACHE =
             Collections.synchronizedMap(new LinkedHashMap<String, List<AdAiClient.VideoChapter>>(64, 0.75f, true) {
@@ -68,9 +74,41 @@ final class VideoChaptersHelper {
                 }
             });
     private static final Set<String> FETCH_IN_FLIGHT = Collections.synchronizedSet(new HashSet<String>());
+    private static final Map<String, WeakReference<Object>> CELL_BY_AID =
+            Collections.synchronizedMap(new LinkedHashMap<String, WeakReference<Object>>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, WeakReference<Object>> eldest) {
+                    return size() > 16;
+                }
+            });
+    private static final WeakHashMap<ViewGroup, Boolean> SEEK_CONTROLLERS = new WeakHashMap<ViewGroup, Boolean>();
+    private static final ConcurrentHashMap<Class<?>, Field> RECT_FIELD_BY_CLASS =
+            new ConcurrentHashMap<Class<?>, Field>();
     private static final ExecutorService CHAPTER_EXECUTOR = Executors.newSingleThreadExecutor();
+    private static final Handler UI_HANDLER = new Handler(Looper.getMainLooper());
+
+    private static volatile String activeAid = "";
+    private static volatile Aweme activeAweme;
+    private static volatile long activeDurationMs = 15_000L;
+    private static volatile long activeCurrentMs = 0L;
+    private static volatile int activeHighlightedIdx = -1;
+    private static volatile Runnable pendingCalloutDismiss;
 
     private VideoChaptersHelper() {}
+
+    static void onSeekBarBound(final Object controller) {
+        if (!(controller instanceof ViewGroup)) return;
+        final ViewGroup vg = (ViewGroup) controller;
+        synchronized (SEEK_CONTROLLERS) {
+            SEEK_CONTROLLERS.put(vg, Boolean.TRUE);
+        }
+        UI_HANDLER.post(new Runnable() {
+            @Override
+            public void run() {
+                attachAndRefreshController(vg);
+            }
+        });
+    }
 
     static void onCellBound(
             final Object cell,
@@ -80,15 +118,20 @@ final class VideoChaptersHelper {
             final long generation
     ) {
         if (cell == null || aid == null || aid.trim().isEmpty()) return;
+        final String cleanAid = aid.trim();
+        CELL_BY_AID.put(cleanAid, new WeakReference<Object>(cell));
+        activeAid = cleanAid;
+        activeAweme = aweme;
+        activeDurationMs = Math.max(1_000L, durationMs);
+        activeCurrentMs = 0L;
+        activeHighlightedIdx = -1;
+
+        refreshSeekBarsUi();
         if (!DriggyConfig.videoChaptersEnabled()) {
-            hideBarOnUi(cell, aid);
             return;
         }
 
-        final String cleanAid = aid.trim();
-        final List<AdAiClient.VideoChapter> cached = CHAPTERS_CACHE.get(cleanAid);
-        postRenderBar(cell, aweme, cleanAid, durationMs, cached != null ? cached : Collections.<AdAiClient.VideoChapter>emptyList(), 0L);
-
+        List<AdAiClient.VideoChapter> cached = CHAPTERS_CACHE.get(cleanAid);
         if (cached != null) {
             return;
         }
@@ -96,7 +139,6 @@ final class VideoChaptersHelper {
             return;
         }
 
-        final WeakReference<Object> cellRef = new WeakReference<Object>(cell);
         CHAPTER_EXECUTOR.execute(new Runnable() {
             @Override
             public void run() {
@@ -104,10 +146,11 @@ final class VideoChaptersHelper {
                     AdAiClient.ChaptersResult res = AdAiClient.fetchChaptersSync(cleanAid);
                     if (res.ok) {
                         CHAPTERS_CACHE.put(cleanAid, res.chapters);
-                        final Object targetCell = cellRef.get();
-                        if (targetCell != null && generation == PlayerHook.currentPlaybackGen()) {
-                            long posMs = Math.max(0L, PlayerHook.queryPlayerPositionMs(targetCell));
-                            postRenderBar(targetCell, aweme, cleanAid, durationMs, res.chapters, posMs);
+                        if (cleanAid.equals(activeAid) && generation == PlayerHook.currentPlaybackGen()) {
+                            Object curCell = PlayerHook.currentActiveCell();
+                            long posMs = curCell != null ? Math.max(0L, PlayerHook.queryPlayerPositionMs(curCell)) : 0L;
+                            activeCurrentMs = posMs;
+                            refreshSeekBarsUi();
                         }
                     }
                 } catch (Throwable t) {
@@ -121,267 +164,644 @@ final class VideoChaptersHelper {
 
     static void onProgress(final Object cell, final String aid, final long currentMs) {
         if (cell == null || aid == null || !DriggyConfig.videoChaptersEnabled()) return;
+        if (!aid.equals(activeAid)) return;
+        activeCurrentMs = Math.max(0L, currentMs);
         List<AdAiClient.VideoChapter> chapters = CHAPTERS_CACHE.get(aid);
         if (chapters == null || chapters.isEmpty()) return;
 
-        ViewGroup container = resolveCellRootContainer(cell);
-        if (container == null) return;
-        View bar = container.findViewWithTag(BAR_VIEW_TAG);
-        if (bar == null || bar.getVisibility() != View.VISIBLE) return;
-        if (!aid.equals(bar.getTag(TAG_BOUND_AID))) return;
-
-        updateActivePillHighlight(bar, chapters, currentMs);
+        int newIdx = findActiveChapterIndex(chapters, currentMs);
+        if (newIdx != activeHighlightedIdx) {
+            activeHighlightedIdx = newIdx;
+            invalidateAttachedSeekBars();
+        }
     }
 
-    private static void hideBarOnUi(final Object cell, final String aid) {
-        new Handler(Looper.getMainLooper()).post(new Runnable() {
+    static void refreshSeekBarsUi() {
+        UI_HANDLER.post(new Runnable() {
             @Override
             public void run() {
-                ViewGroup container = resolveCellRootContainer(cell);
-                if (container == null) return;
-                View existing = container.findViewWithTag(BAR_VIEW_TAG);
-                if (existing != null) {
-                    existing.setTag(TAG_BOUND_AID, aid);
-                    existing.setVisibility(View.GONE);
+                List<ViewGroup> targets;
+                synchronized (SEEK_CONTROLLERS) {
+                    targets = new ArrayList<ViewGroup>(SEEK_CONTROLLERS.keySet());
+                }
+                for (int i = 0; i < targets.size(); i++) {
+                    attachAndRefreshController(targets.get(i));
+                }
+                if (targets.isEmpty()) {
+                    tryAttachFromTopActivity();
                 }
             }
         });
     }
 
-    private static void postRenderBar(
-            final Object cell,
-            final Aweme aweme,
-            final String aid,
-            final long durationMs,
-            final List<AdAiClient.VideoChapter> chapters,
-            final long currentMs
-    ) {
-        new Handler(Looper.getMainLooper()).post(new Runnable() {
+    private static void invalidateAttachedSeekBars() {
+        UI_HANDLER.post(new Runnable() {
             @Override
             public void run() {
-                renderBarInternal(cell, aweme, aid, durationMs, chapters, currentMs);
+                List<ViewGroup> targets;
+                synchronized (SEEK_CONTROLLERS) {
+                    targets = new ArrayList<ViewGroup>(SEEK_CONTROLLERS.keySet());
+                }
+                for (int i = 0; i < targets.size(); i++) {
+                    SeekBar sb = findSeekBar(targets.get(i));
+                    if (sb != null && sb.isAttachedToWindow()) {
+                        Object tag = sb.getTag(TAG_OVERLAY_OBJ);
+                        if (tag instanceof Drawable) {
+                            ((Drawable) tag).invalidateSelf();
+                        }
+                        sb.invalidate();
+                    }
+                }
             }
         });
     }
 
-    private static void renderBarInternal(
-            final Object cell,
-            final Aweme aweme,
-            final String aid,
-            final long durationMs,
-            final List<AdAiClient.VideoChapter> chapters,
-            final long currentMs
-    ) {
+    private static void tryAttachFromTopActivity() {
         try {
-            ViewGroup root = resolveCellRootContainer(cell);
-            if (root == null) return;
-            final Context ctx = root.getContext();
-            if (ctx == null) return;
-
-            boolean canEdit = BadgeHook.isCurrentUserTesterOrDeveloper(ctx);
-            boolean hasChapters = chapters != null && !chapters.isEmpty();
-
-            LinearLayout bar = findExistingBar(root);
-            if (!hasChapters && (!canEdit || durationMs < MIN_SPLITTABLE_MS)) {
-                if (bar != null) {
-                    bar.setTag(TAG_BOUND_AID, aid);
-                    bar.setVisibility(View.GONE);
+            Activity act = DriggySettingsInjector.currentTopActivity();
+            if (act == null || act.getWindow() == null) return;
+            View decor = act.getWindow().getDecorView();
+            if (!(decor instanceof ViewGroup)) return;
+            SeekBar sb = findSeekBar((ViewGroup) decor);
+            if (sb != null && sb.getParent() instanceof ViewGroup) {
+                ViewGroup vg = (ViewGroup) sb.getParent();
+                synchronized (SEEK_CONTROLLERS) {
+                    SEEK_CONTROLLERS.put(vg, Boolean.TRUE);
                 }
-                return;
+                attachAndRefreshController(vg);
             }
+        } catch (Throwable ignored) {
+        }
+    }
 
-            if (bar == null) {
-                bar = createBarContainer(root);
-            }
-            bar.setTag(TAG_BOUND_AID, aid);
-            bar.removeAllViews();
+    private static void attachAndRefreshController(ViewGroup vg) {
+        if (vg == null) return;
+        final SeekBar sb = findSeekBar(vg);
+        if (sb == null) return;
 
-            DriggyMd3.Palette m3 = DriggyMd3.currentPalette(ctx);
-            int d1 = dp(ctx, 1);
-
-            if (hasChapters) {
-                HorizontalScrollView hsv = new HorizontalScrollView(ctx);
-                hsv.setHorizontalScrollBarEnabled(false);
-                LinearLayout row = new LinearLayout(ctx);
-                row.setOrientation(LinearLayout.HORIZONTAL);
-                row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setPadding(d1 * 8, d1 * 4, d1 * 8, d1 * 4);
-
-                for (int i = 0; i < chapters.size(); i++) {
-                    final AdAiClient.VideoChapter ch = chapters.get(i);
-                    boolean active = isChapterActive(ch, currentMs);
-                    TextView pill = makeChapterPill(
-                            ctx,
-                            m3,
-                            (i + 1) + ". " + ch.title + " · " + formatSec(ch.startMs),
-                            active,
-                            false
-                    );
-                    pill.setTag(Integer.valueOf(i));
-                    pill.setOnClickListener(new View.OnClickListener() {
-                        @Override
-                        public void onClick(View v) {
-                            long dur = durationMs > 0L ? durationMs : 15_000L;
-                            float pct = Math.max(0f, Math.min(99.5f, (ch.startMs * 100f) / dur));
-                            PlayerHook.seekPercent(cell, pct);
-                            Activity host = resolveActivity(ctx);
-                            if (host != null) {
-                                DriggyMd3.showOverlaySnackbar(
-                                        host,
-                                        ch.title + " (" + formatSec(ch.startMs) + ")",
-                                        null, null
-                                );
-                            }
-                        }
-                    });
-                    LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                    pLp.rightMargin = dp(ctx, 6);
-                    row.addView(pill, pLp);
-                }
-
-                if (canEdit) {
-                    TextView editBtn = makeChapterPill(ctx, m3, "✎", false, true);
-                    editBtn.setOnClickListener(new View.OnClickListener() {
-                        @Override
-                        public void onClick(View v) {
-                            openTesterEditorSheet(ctx, cell, aweme, aid, durationMs);
-                        }
-                    });
-                    row.addView(editBtn);
-                }
-
-                hsv.addView(row);
-                bar.addView(hsv, new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        try {
+            Object existing = sb.getTag(TAG_OVERLAY_OBJ);
+            final ChapterDotsOverlay overlay;
+            if (existing instanceof ChapterDotsOverlay) {
+                overlay = (ChapterDotsOverlay) existing;
             } else {
-                TextView splitPill = makeChapterPill(ctx, m3, "✦ Разбить на части (ИИ)", false, true);
-                splitPill.setOnClickListener(new View.OnClickListener() {
+                overlay = new ChapterDotsOverlay(sb);
+                sb.getOverlay().add(overlay);
+                sb.setTag(TAG_OVERLAY_OBJ, overlay);
+                sb.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
                     @Override
-                    public void onClick(View v) {
-                        openTesterEditorSheet(ctx, cell, aweme, aid, durationMs);
+                    public void onLayoutChange(
+                            View v, int left, int top, int right, int bottom,
+                            int oldLeft, int oldTop, int oldRight, int oldBottom
+                    ) {
+                        overlay.setBounds(0, 0, v.getWidth(), v.getHeight());
+                        overlay.invalidateSelf();
                     }
                 });
-                bar.addView(splitPill);
+            }
+            overlay.setBounds(0, 0, sb.getWidth(), sb.getHeight());
+            overlay.invalidateSelf();
+
+            if (!Boolean.TRUE.equals(sb.getTag(TAG_TOUCH_ATTACHED))) {
+                sb.setTag(TAG_TOUCH_ATTACHED, Boolean.TRUE);
+                sb.setOnTouchListener(new ChapterSeekTouchListener(sb));
+            }
+            sb.invalidate();
+        } catch (Throwable t) {
+            Log.w(TAG, "Ошибка привязки точек глав к полосе видео", t);
+        }
+    }
+
+    private static SeekBar findSeekBar(ViewGroup root) {
+        if (root == null) return null;
+        for (int i = 0; i < root.getChildCount(); i++) {
+            View child = root.getChildAt(i);
+            if (child instanceof SeekBar) {
+                return (SeekBar) child;
+            }
+            if (child instanceof ViewGroup) {
+                SeekBar nested = findSeekBar((ViewGroup) child);
+                if (nested != null) return nested;
+            }
+        }
+        return null;
+    }
+
+    // ------------------- Расчёт позиций и отрисовка точек на полосе видео
+
+    private static List<AdAiClient.VideoChapter> currentActiveChapters() {
+        if (!DriggyConfig.videoChaptersEnabled()) {
+            return Collections.emptyList();
+        }
+        String aid = activeAid;
+        if (aid == null || aid.isEmpty()) return Collections.emptyList();
+        List<AdAiClient.VideoChapter> list = CHAPTERS_CACHE.get(aid);
+        return list != null ? list : Collections.<AdAiClient.VideoChapter>emptyList();
+    }
+
+    private static List<DotPoint> computeDotPoints(
+            List<AdAiClient.VideoChapter> chapters,
+            long durMs,
+            SeekBar sb
+    ) {
+        if (chapters == null || chapters.isEmpty() || durMs <= 0L || sb == null) {
+            return Collections.emptyList();
+        }
+        int w = sb.getWidth();
+        int padL = sb.getPaddingLeft();
+        int padR = sb.getPaddingRight();
+        int trackW = w - padL - padR;
+        if (trackW <= 0) return Collections.emptyList();
+
+        float margin = dpF(sb.getContext(), 4.8f);
+        float minX = padL + Math.min(margin, trackW * 0.25f);
+        float maxX = (w - padR) - Math.min(margin, trackW * 0.25f);
+
+        List<DotPoint> pts = new ArrayList<DotPoint>(chapters.size());
+        for (int i = 0; i < chapters.size(); i++) {
+            AdAiClient.VideoChapter ch = chapters.get(i);
+            if (i == 0 && ch.startMs <= MIN_CHAPTER_START_THRESHOLD_MS && chapters.size() < 2) {
+                continue;
+            }
+            float frac = Math.max(0f, Math.min(1f, ch.startMs / (float) durMs));
+            float rawX = padL + frac * trackW;
+            float clampedX = Math.max(minX, Math.min(maxX, rawX));
+            pts.add(new DotPoint(i, ch, clampedX));
+        }
+        return pts;
+    }
+
+    private static float resolveTrackCenterY(SeekBar sb) {
+        if (sb == null) return 0f;
+        try {
+            Drawable pd = sb.getProgressDrawable();
+            if (pd != null) {
+                Field rfField = RECT_FIELD_BY_CLASS.get(pd.getClass());
+                if (rfField == null && !RECT_FIELD_BY_CLASS.containsKey(pd.getClass())) {
+                    for (Class<?> c = pd.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
+                        for (Field f : c.getDeclaredFields()) {
+                            if (f.getType() == RectF.class) {
+                                f.setAccessible(true);
+                                RECT_FIELD_BY_CLASS.putIfAbsent(pd.getClass(), f);
+                                rfField = f;
+                                break;
+                            }
+                        }
+                        if (rfField != null) break;
+                    }
+                }
+                if (rfField != null) {
+                    Object val = rfField.get(pd);
+                    if (val instanceof RectF) {
+                        RectF rf = (RectF) val;
+                        if (rf.bottom > rf.top && rf.bottom <= sb.getHeight() * 1.5f) {
+                            return sb.getPaddingTop() + rf.centerY();
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return sb.getHeight() * 0.5f;
+    }
+
+    private static final class DotPoint {
+        final int chapterIndex;
+        final AdAiClient.VideoChapter chapter;
+        final float x;
+
+        DotPoint(int chapterIndex, AdAiClient.VideoChapter chapter, float x) {
+            this.chapterIndex = chapterIndex;
+            this.chapter = chapter;
+            this.x = x;
+        }
+    }
+
+    private static final class ChapterDotsOverlay extends Drawable {
+        private final WeakReference<SeekBar> seekBarRef;
+        private final Paint haloPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint ringPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        ChapterDotsOverlay(SeekBar sb) {
+            this.seekBarRef = new WeakReference<SeekBar>(sb);
+            haloPaint.setStyle(Paint.Style.FILL);
+            fillPaint.setStyle(Paint.Style.FILL);
+            ringPaint.setStyle(Paint.Style.STROKE);
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            SeekBar sb = seekBarRef.get();
+            if (sb == null || !sb.isShown() || sb.getAlpha() <= 0.02f) return;
+            List<AdAiClient.VideoChapter> chapters = currentActiveChapters();
+            if (chapters.isEmpty()) return;
+
+            int w = sb.getWidth();
+            int h = sb.getHeight();
+            if (w <= 0 || h <= 0) return;
+
+            List<DotPoint> pts = computeDotPoints(chapters, activeDurationMs, sb);
+            if (pts.isEmpty()) return;
+
+            Context ctx = sb.getContext();
+            DriggyMd3.Palette m3 = DriggyMd3.currentPalette(ctx);
+            float cy = resolveTrackCenterY(sb);
+            int activeIdx = findActiveChapterIndex(chapters, activeCurrentMs);
+
+            float rBase = dpF(ctx, 3.0f);
+            float rActive = dpF(ctx, 3.9f);
+            float haloPad = dpF(ctx, 1.3f);
+            float ringStroke = dpF(ctx, 1.2f);
+            ringPaint.setStrokeWidth(ringStroke);
+
+            for (int i = 0; i < pts.size(); i++) {
+                DotPoint pt = pts.get(i);
+                boolean active = pt.chapterIndex == activeIdx;
+                float r = active ? rActive : rBase;
+
+                haloPaint.setColor(0xD80E1116);
+                canvas.drawCircle(pt.x, cy, r + haloPad, haloPaint);
+
+                if (active) {
+                    fillPaint.setColor(m3.primary);
+                    canvas.drawCircle(pt.x, cy, r, fillPaint);
+                    ringPaint.setColor(0xFFFFFFFF);
+                    canvas.drawCircle(pt.x, cy, Math.max(1f, r - ringStroke * 0.3f), ringPaint);
+                } else {
+                    fillPaint.setColor(0xFFF7F8FA);
+                    canvas.drawCircle(pt.x, cy, r, fillPaint);
+                }
+            }
+        }
+
+        @Override
+        public void setAlpha(int alpha) {}
+
+        @Override
+        public void setColorFilter(ColorFilter colorFilter) {}
+
+        @Override
+        @SuppressWarnings("deprecation")
+        public int getOpacity() {
+            return PixelFormat.TRANSLUCENT;
+        }
+    }
+
+    private static final class ChapterSeekTouchListener implements View.OnTouchListener {
+        private final WeakReference<SeekBar> seekBarRef;
+        private int candidateIndex = -1;
+        private float downX;
+        private float downY;
+        private boolean moved;
+        private boolean handlingSyntheticCancel;
+
+        ChapterSeekTouchListener(SeekBar sb) {
+            this.seekBarRef = new WeakReference<SeekBar>(sb);
+        }
+
+        @Override
+        public boolean onTouch(View v, MotionEvent ev) {
+            if (handlingSyntheticCancel || !(v instanceof SeekBar)) {
+                return false;
+            }
+            SeekBar sb = seekBarRef.get();
+            if (sb == null || !DriggyConfig.videoChaptersEnabled()) {
+                return false;
+            }
+            List<AdAiClient.VideoChapter> chapters = currentActiveChapters();
+            if (chapters.isEmpty()) {
+                candidateIndex = -1;
+                return false;
             }
 
-            bar.setVisibility(View.VISIBLE);
-            bar.bringToFront();
-        } catch (Throwable t) {
-            Log.w(TAG, "Ошибка отрисовки панели глав", t);
+            int action = ev.getActionMasked();
+            float slopPx = dpF(sb.getContext(), 10f);
+
+            if (action == MotionEvent.ACTION_DOWN) {
+                candidateIndex = findNearestDotIndex(chapters, activeDurationMs, sb, ev.getX());
+                downX = ev.getX();
+                downY = ev.getY();
+                moved = false;
+                return false;
+            }
+
+            if (action == MotionEvent.ACTION_MOVE) {
+                if (candidateIndex >= 0 && !moved) {
+                    float dx = ev.getX() - downX;
+                    float dy = ev.getY() - downY;
+                    if ((dx * dx + dy * dy) > (slopPx * slopPx)) {
+                        moved = true;
+                        candidateIndex = -1;
+                    }
+                }
+                return false;
+            }
+
+            if (action == MotionEvent.ACTION_CANCEL) {
+                candidateIndex = -1;
+                moved = false;
+                return false;
+            }
+
+            if (action == MotionEvent.ACTION_UP && candidateIndex >= 0 && !moved) {
+                int targetIdx = candidateIndex;
+                candidateIndex = -1;
+                if (targetIdx >= 0 && targetIdx < chapters.size()) {
+                    AdAiClient.VideoChapter ch = chapters.get(targetIdx);
+                    handlingSyntheticCancel = true;
+                    try {
+                        MotionEvent cancel = MotionEvent.obtain(ev);
+                        cancel.setAction(MotionEvent.ACTION_CANCEL);
+                        sb.onTouchEvent(cancel);
+                        cancel.recycle();
+                    } finally {
+                        handlingSyntheticCancel = false;
+                    }
+
+                    long dur = Math.max(1_000L, activeDurationMs);
+                    float pct = Math.max(0f, Math.min(99.5f, (ch.startMs * 100f) / dur));
+                    Object cell = resolveCellForAid(activeAid);
+                    PlayerHook.seekPercent(cell, pct);
+                    activeCurrentMs = ch.startMs;
+                    activeHighlightedIdx = targetIdx;
+                    sb.invalidate();
+
+                    showChapterJumpCallout(sb, targetIdx, ch, chapters, dur);
+                    return true;
+                }
+            }
+
+            candidateIndex = -1;
+            moved = false;
+            return false;
         }
     }
 
-    private static void updateActivePillHighlight(
-            View bar,
+    private static Object resolveCellForAid(String aid) {
+        if (aid != null && !aid.isEmpty()) {
+            WeakReference<Object> ref = CELL_BY_AID.get(aid);
+            if (ref != null) {
+                Object cell = ref.get();
+                if (cell != null) return cell;
+            }
+        }
+        return PlayerHook.currentActiveCell();
+    }
+
+    private static int findNearestDotIndex(
             List<AdAiClient.VideoChapter> chapters,
-            long currentMs
+            long durMs,
+            SeekBar sb,
+            float touchX
     ) {
-        if (!(bar instanceof LinearLayout)) return;
-        LinearLayout ll = (LinearLayout) bar;
-        if (ll.getChildCount() == 0 || !(ll.getChildAt(0) instanceof HorizontalScrollView)) return;
-        HorizontalScrollView hsv = (HorizontalScrollView) ll.getChildAt(0);
-        if (hsv.getChildCount() == 0 || !(hsv.getChildAt(0) instanceof LinearLayout)) return;
-        LinearLayout row = (LinearLayout) hsv.getChildAt(0);
-        DriggyMd3.Palette m3 = DriggyMd3.currentPalette(bar.getContext());
-
-        for (int i = 0; i < row.getChildCount(); i++) {
-            View child = row.getChildAt(i);
-            Object tag = child.getTag();
-            if (!(tag instanceof Integer) || !(child instanceof TextView)) continue;
-            int idx = ((Integer) tag).intValue();
-            if (idx < 0 || idx >= chapters.size()) continue;
-            boolean active = isChapterActive(chapters.get(idx), currentMs);
-            styleChapterPill((TextView) child, m3, active, false);
+        List<DotPoint> pts = computeDotPoints(chapters, durMs, sb);
+        if (pts.isEmpty()) return -1;
+        float hitRadius = dpF(sb.getContext(), 20f);
+        int bestIdx = -1;
+        float bestDist = hitRadius;
+        for (int i = 0; i < pts.size(); i++) {
+            DotPoint pt = pts.get(i);
+            float dist = Math.abs(touchX - pt.x);
+            if (dist <= bestDist) {
+                bestDist = dist;
+                bestIdx = pt.chapterIndex;
+            }
         }
+        return bestIdx;
     }
 
-    private static boolean isChapterActive(AdAiClient.VideoChapter ch, long curMs) {
-        return ch != null && curMs >= Math.max(0L, ch.startMs - 150L) && curMs < ch.endMs;
-    }
-
-    private static TextView makeChapterPill(
-            Context ctx,
-            DriggyMd3.Palette m3,
-            String text,
-            boolean active,
-            boolean actionChip
+    private static void showChapterJumpCallout(
+            final SeekBar sb,
+            final int index,
+            final AdAiClient.VideoChapter ch,
+            final List<AdAiClient.VideoChapter> chapters,
+            final long durMs
     ) {
-        TextView tv = new TextView(ctx);
-        tv.setText(text);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        tv.setSingleLine(true);
-        tv.setMaxLines(1);
-        tv.setEllipsize(TextUtils.TruncateAt.END);
-        tv.setMaxWidth(dp(ctx, 190));
-        tv.setMinHeight(dp(ctx, 32));
-        tv.setGravity(Gravity.CENTER);
-        tv.setPadding(dp(ctx, 11), dp(ctx, 6), dp(ctx, 11), dp(ctx, 6));
-        styleChapterPill(tv, m3, active, actionChip);
-        DriggyMd3.attachPressMotion(tv);
-        return tv;
-    }
+        final Activity host = resolveActivity(sb.getContext());
+        if (host == null || host.getWindow() == null) return;
+        View decorView = host.getWindow().getDecorView();
+        if (!(decorView instanceof ViewGroup)) return;
+        final ViewGroup decor = (ViewGroup) decorView;
 
-    private static void styleChapterPill(
-            TextView tv,
-            DriggyMd3.Palette m3,
-            boolean active,
-            boolean actionChip
-    ) {
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(tv.getContext(), 999));
-        if (active) {
-            bg.setColor(m3.primary);
-            bg.setStroke(0, Color.TRANSPARENT);
-            tv.setTextColor(m3.onPrimary);
-        } else if (actionChip) {
-            bg.setColor(DriggyMd3.applyAlpha(m3.primaryContainer, 0.92f));
-            bg.setStroke(Math.max(1, dp(tv.getContext(), 1)), DriggyMd3.applyAlpha(m3.primary, 0.55f));
-            tv.setTextColor(m3.onPrimaryContainer);
-        } else {
-            bg.setColor(0xBD121418);
-            bg.setStroke(Math.max(1, dp(tv.getContext(), 1)), 0x44FFFFFF);
-            tv.setTextColor(0xFFF4F6FA);
-        }
-        tv.setBackground(bg);
-    }
+        try {
+            if (pendingCalloutDismiss != null) {
+                UI_HANDLER.removeCallbacks(pendingCalloutDismiss);
+                pendingCalloutDismiss = null;
+            }
+            View old = decor.findViewWithTag(CALLOUT_TAG);
+            if (old != null) decor.removeView(old);
 
-    private static LinearLayout findExistingBar(ViewGroup root) {
-        View found = root.findViewWithTag(BAR_VIEW_TAG);
-        return found instanceof LinearLayout ? (LinearLayout) found : null;
-    }
+            DriggyMd3.Palette m3 = DriggyMd3.currentPalette(host);
+            LinearLayout pill = new LinearLayout(host);
+            pill.setTag(CALLOUT_TAG);
+            pill.setOrientation(LinearLayout.HORIZONTAL);
+            pill.setGravity(Gravity.CENTER_VERTICAL);
+            pill.setPadding(dp(host, 14), dp(host, 8), dp(host, 14), dp(host, 8));
 
-    private static LinearLayout createBarContainer(ViewGroup root) {
-        Context ctx = root.getContext();
-        LinearLayout bar = new LinearLayout(ctx);
-        bar.setTag(BAR_VIEW_TAG);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setGravity(Gravity.CENTER_HORIZONTAL);
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(0xE813161B);
+            bg.setCornerRadius(dp(host, 999));
+            bg.setStroke(Math.max(1, dp(host, 1)), DriggyMd3.applyAlpha(m3.primary, 0.72f));
+            pill.setBackground(bg);
 
-        int topOffset = resolveTopSafeOffset(root) + dp(ctx, 56);
-        int sideMargin = dp(ctx, 12);
+            TextView badge = new TextView(host);
+            badge.setText(String.valueOf(index + 1));
+            badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            badge.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            badge.setTextColor(m3.onPrimary);
+            badge.setGravity(Gravity.CENTER);
+            int badgeSize = dp(host, 20);
+            GradientDrawable bBg = new GradientDrawable();
+            bBg.setColor(m3.primary);
+            bBg.setShape(GradientDrawable.OVAL);
+            badge.setBackground(bBg);
+            LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(badgeSize, badgeSize);
+            bLp.rightMargin = dp(host, 8);
+            pill.addView(badge, bLp);
 
-        if (root instanceof FrameLayout) {
+            TextView label = new TextView(host);
+            label.setText(ch.title + " · " + formatSec(ch.startMs));
+            label.setTextColor(0xFFF6F7FB);
+            label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            label.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            label.setSingleLine(true);
+            label.setMaxLines(1);
+            label.setEllipsize(TextUtils.TruncateAt.END);
+            label.setMaxWidth(dp(host, 230));
+            pill.addView(label);
+
+            final Object curCell = resolveCellForAid(activeAid);
+            pill.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (pendingCalloutDismiss != null) {
+                        UI_HANDLER.removeCallbacks(pendingCalloutDismiss);
+                        pendingCalloutDismiss = null;
+                    }
+                    decor.removeView(v);
+                    if (BadgeHook.isCurrentUserTesterOrDeveloper(host)) {
+                        openTesterEditorSheet(host, curCell, activeAweme, activeAid, durMs);
+                    } else {
+                        openViewerChaptersSheet(host, curCell, chapters, durMs);
+                    }
+                }
+            });
+
+            int[] sbLoc = new int[2];
+            sb.getLocationInWindow(sbLoc);
+            int decorH = decor.getHeight() > 0 ? decor.getHeight() : host.getResources().getDisplayMetrics().heightPixels;
+            int bottomMargin = Math.max(dp(host, 84), (decorH - sbLoc[1]) + dp(host, 10));
+
             FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-            lp.setMargins(sideMargin, topOffset, sideMargin, 0);
-            root.addView(bar, lp);
-        } else if (root instanceof RelativeLayout) {
-            RelativeLayout.LayoutParams lp = new RelativeLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            lp.addRule(RelativeLayout.ALIGN_PARENT_TOP);
-            lp.addRule(RelativeLayout.CENTER_HORIZONTAL);
-            lp.setMargins(sideMargin, topOffset, sideMargin, 0);
-            root.addView(bar, lp);
-        } else {
-            ViewGroup.MarginLayoutParams lp = new ViewGroup.MarginLayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            lp.setMargins(sideMargin, topOffset, sideMargin, 0);
-            root.addView(bar, lp);
+            lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+            lp.bottomMargin = bottomMargin;
+            pill.setAlpha(0f);
+            pill.setTranslationY(dp(host, 6));
+            decor.addView(pill, lp);
+            pill.animate().alpha(1f).translationY(0f).setDuration(150L).start();
+
+            final WeakReference<View> pillRef = new WeakReference<View>(pill);
+            Runnable dismiss = new Runnable() {
+                @Override
+                public void run() {
+                    final View target = pillRef.get();
+                    if (target == null || target.getParent() != decor) return;
+                    target.animate().alpha(0f).setDuration(220L).withEndAction(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (target.getParent() == decor) decor.removeView(target);
+                        }
+                    }).start();
+                }
+            };
+            pendingCalloutDismiss = dismiss;
+            UI_HANDLER.postDelayed(dismiss, 2400L);
+        } catch (Throwable ignored) {
         }
-        return bar;
+    }
+
+    private static int findActiveChapterIndex(List<AdAiClient.VideoChapter> chapters, long curMs) {
+        for (int i = 0; i < chapters.size(); i++) {
+            AdAiClient.VideoChapter ch = chapters.get(i);
+            if (ch != null && curMs >= Math.max(0L, ch.startMs - 150L) && curMs < ch.endMs) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    // ------------------- Вход из «Поделиться» -> «Разбить на части»
+
+    static void openFromShareSheet(
+            final Context ctx,
+            final Aweme aweme,
+            final String aid,
+            final long rawDurationMs
+    ) {
+        final Activity host = resolveActivity(ctx);
+        if (host == null || host.isFinishing() || host.isDestroyed() || aid == null || aid.trim().isEmpty()) {
+            return;
+        }
+        final String cleanAid = aid.trim();
+        WeakReference<Object> ref = CELL_BY_AID.get(cleanAid);
+        final Object cell = (ref != null && ref.get() != null) ? ref.get() : PlayerHook.currentActiveCell();
+
+        if (BadgeHook.isCurrentUserTesterOrDeveloper(host)) {
+            openTesterEditorSheet(host, cell, aweme, cleanAid, rawDurationMs);
+            return;
+        }
+
+        List<AdAiClient.VideoChapter> cached = CHAPTERS_CACHE.get(cleanAid);
+        if (cached != null && !cached.isEmpty()) {
+            openViewerChaptersSheet(host, cell, cached, rawDurationMs);
+            return;
+        }
+
+        DriggyMd3.showOverlaySnackbar(host, "Проверяем готовые части видео...", null, null);
+        CHAPTER_EXECUTOR.execute(new Runnable() {
+            @Override
+            public void run() {
+                final AdAiClient.ChaptersResult res = AdAiClient.fetchChaptersSync(cleanAid);
+                if (res.ok && !res.chapters.isEmpty()) {
+                    CHAPTERS_CACHE.put(cleanAid, res.chapters);
+                    if (cleanAid.equals(activeAid)) refreshSeekBarsUi();
+                }
+                UI_HANDLER.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (host.isFinishing() || host.isDestroyed()) return;
+                        if (res.ok && !res.chapters.isEmpty()) {
+                            openViewerChaptersSheet(host, cell, res.chapters, rawDurationMs);
+                        } else {
+                            DriggyMd3.showOverlaySnackbar(
+                                    host,
+                                    "Части пока не добавлены. Создавать и менять их могут тестеры и разработчики.",
+                                    null, null
+                            );
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    private static void openViewerChaptersSheet(
+            final Activity host,
+            final Object cell,
+            final List<AdAiClient.VideoChapter> chapters,
+            final long rawDurationMs
+    ) {
+        final DriggyMd3.Palette m3 = DriggyMd3.currentPalette(host);
+        final LinearLayout content = new LinearLayout(host);
+        content.setOrientation(LinearLayout.VERTICAL);
+
+        final Dialog[] sheetRef = new Dialog[1];
+        for (int i = 0; i < chapters.size(); i++) {
+            final AdAiClient.VideoChapter ch = chapters.get(i);
+            LinearLayout card = new LinearLayout(host);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setPadding(dp(host, 14), dp(host, 10), dp(host, 14), dp(host, 10));
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(m3.surfaceContainerHigh);
+            bg.setCornerRadius(dp(host, 14));
+            card.setBackground(bg);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.topMargin = i == 0 ? 0 : dp(host, 8);
+            card.setLayoutParams(lp);
+
+            TextView titleTv = new TextView(host);
+            titleTv.setText((i + 1) + ". " + ch.title);
+            titleTv.setTextColor(m3.onSurface);
+            titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+            titleTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            card.addView(titleTv);
+
+            TextView timeTv = new TextView(host);
+            timeTv.setText(formatSec(ch.startMs) + " — " + formatSec(ch.endMs));
+            timeTv.setTextColor(m3.primary);
+            timeTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            timeTv.setPadding(0, dp(host, 2), 0, 0);
+            card.addView(timeTv);
+
+            DriggyMd3.attachPressMotion(card);
+            card.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    Object targetCell = cell != null ? cell : PlayerHook.currentActiveCell();
+                    long dur = rawDurationMs > 0L ? rawDurationMs : 15_000L;
+                    float pct = Math.max(0f, Math.min(99.5f, (ch.startMs * 100f) / dur));
+                    PlayerHook.seekPercent(targetCell, pct);
+                    activeCurrentMs = ch.startMs;
+                    invalidateAttachedSeekBars();
+                    if (sheetRef[0] != null) sheetRef[0].dismiss();
+                }
+            });
+            content.addView(card);
+        }
+        sheetRef[0] = DriggyMd3.showM3BottomSheet(host, m3, "Части видео", content);
     }
 
     // ------------------- Bottom Sheet редактор частей видео (только tester / developer)
@@ -399,7 +819,7 @@ final class VideoChaptersHelper {
         if (!BadgeHook.isCurrentUserTesterOrDeveloper(host)) {
             DriggyMd3.showOverlaySnackbar(
                     host,
-                    "Редактирование частей в бета-режиме доступно только тестерам и разработчикам",
+                    "Редактирование и создание частей доступно пользователям со значком тестера или разработчика",
                     null, null
             );
             return;
@@ -413,7 +833,6 @@ final class VideoChaptersHelper {
 
         final long durMs = Math.max(5_000L, rawDurationMs);
         final DriggyMd3.Palette m3 = DriggyMd3.currentPalette(host);
-        final Handler ui = new Handler(Looper.getMainLooper());
         final List<AdAiClient.VideoChapter> working = new ArrayList<AdAiClient.VideoChapter>();
         List<AdAiClient.VideoChapter> initial = CHAPTERS_CACHE.get(aid);
         if (initial != null) working.addAll(initial);
@@ -422,7 +841,7 @@ final class VideoChaptersHelper {
         content.setOrientation(LinearLayout.VERTICAL);
 
         TextView subtitle = new TextView(host);
-        subtitle.setText("Бета для тестеров и разработчиков: разбейте видео через ИИ или отредактируйте части вручную — результат увидят все зрители.");
+        subtitle.setText("Разбейте ролик через ИИ или вручную — на полосе видео появятся кликабельные точки разделения для всех зрителей.");
         subtitle.setTextColor(m3.onSurfaceVariant);
         subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         subtitle.setLineSpacing(0f, 1.25f);
@@ -521,8 +940,9 @@ final class VideoChaptersHelper {
                     col.setOnClickListener(new View.OnClickListener() {
                         @Override
                         public void onClick(View v) {
+                            Object targetCell = cell != null ? cell : PlayerHook.currentActiveCell();
                             float pct = Math.max(0f, Math.min(99.5f, (ch.startMs * 100f) / durMs));
-                            PlayerHook.seekPercent(cell, pct);
+                            PlayerHook.seekPercent(targetCell, pct);
                         }
                     });
                     row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -543,7 +963,8 @@ final class VideoChaptersHelper {
         addBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                long cur = Math.max(0L, PlayerHook.queryPlayerPositionMs(cell));
+                Object targetCell = cell != null ? cell : PlayerHook.currentActiveCell();
+                long cur = targetCell != null ? Math.max(0L, PlayerHook.queryPlayerPositionMs(targetCell)) : 0L;
                 long start = Math.min(Math.max(0L, durMs - 2000L), cur);
                 long end = Math.min(durMs, start + Math.max(3000L, (durMs - start) / 2));
                 working.add(new AdAiClient.VideoChapter(start, end, "Часть " + (working.size() + 1)));
@@ -577,7 +998,7 @@ final class VideoChaptersHelper {
                                 urls, durMs, gen, new int[]{4, 16, 29, 43, 57, 71, 84, 95});
                         final AdAiClient.ChaptersResult res = AdAiClient.generateChaptersSync(
                                 selfUid, aid, durMs, caption, frames);
-                        ui.post(new Runnable() {
+                        UI_HANDLER.post(new Runnable() {
                             @Override
                             public void run() {
                                 progressRow.setVisibility(View.GONE);
@@ -587,8 +1008,7 @@ final class VideoChaptersHelper {
                                     working.clear();
                                     working.addAll(res.chapters);
                                     CHAPTERS_CACHE.put(aid, res.chapters);
-                                    postRenderBar(cell, aweme, aid, durMs, res.chapters,
-                                            Math.max(0L, PlayerHook.queryPlayerPositionMs(cell)));
+                                    refreshSeekBarsUi();
                                     aiBtn.setText("Переразбить ИИ");
                                     renderListRef[0].run();
                                     DriggyMd3.showOverlaySnackbar(
@@ -623,7 +1043,7 @@ final class VideoChaptersHelper {
                     public void run() {
                         final AdAiClient.ChaptersResult res = AdAiClient.saveChaptersSync(
                                 selfUid, aid, durMs, snapshot);
-                        ui.post(new Runnable() {
+                        UI_HANDLER.post(new Runnable() {
                             @Override
                             public void run() {
                                 progressRow.setVisibility(View.GONE);
@@ -631,12 +1051,11 @@ final class VideoChaptersHelper {
                                 aiBtn.setEnabled(true);
                                 if (res.ok) {
                                     CHAPTERS_CACHE.put(aid, res.chapters);
-                                    postRenderBar(cell, aweme, aid, durMs, res.chapters,
-                                            Math.max(0L, PlayerHook.queryPlayerPositionMs(cell)));
+                                    refreshSeekBarsUi();
                                     if (sheetRef[0] != null) sheetRef[0].dismiss();
                                     DriggyMd3.showOverlaySnackbar(
                                             host,
-                                            "Сохранено частей: " + res.chapters.size() + " — теперь видят все",
+                                            "Сохранено частей: " + res.chapters.size() + " — точки добавлены на полосу видео",
                                             null, null
                                     );
                                 } else {
@@ -653,7 +1072,7 @@ final class VideoChaptersHelper {
             }
         });
 
-        sheetRef[0] = DriggyMd3.showM3BottomSheet(host, m3, "Части видео (Бета)", content);
+        sheetRef[0] = DriggyMd3.showM3BottomSheet(host, m3, "Разбить на части", content);
     }
 
     private static void openChapterEditDialog(
@@ -763,38 +1182,6 @@ final class VideoChaptersHelper {
         return String.format(Locale.US, "%d:%02d", m, s);
     }
 
-    private static ViewGroup resolveCellRootContainer(Object cell) {
-        if (cell == null) return null;
-        try {
-            Method m = cell.getClass().getMethod("getRootView");
-            Object val = m.invoke(cell);
-            if (val instanceof ViewGroup) return (ViewGroup) val;
-        } catch (Throwable ignored) {
-        }
-        for (String fname : new String[]{"LLLLLLLLL", "LLLIIIL", "LLLLLZ"}) {
-            Object fVal = PlayerHook.readFieldHierarchy(cell, fname);
-            if (fVal instanceof ViewGroup) return (ViewGroup) fVal;
-        }
-        return null;
-    }
-
-    private static int resolveTopSafeOffset(View root) {
-        try {
-            if (Build.VERSION.SDK_INT >= 23) {
-                WindowInsets insets = root.getRootWindowInsets();
-                if (insets != null && insets.getSystemWindowInsetTop() > 0) {
-                    return insets.getSystemWindowInsetTop();
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        int resId = root.getResources().getIdentifier("status_bar_height", "dimen", "android");
-        if (resId > 0) {
-            return root.getResources().getDimensionPixelSize(resId);
-        }
-        return dp(root.getContext(), 28);
-    }
-
     private static Activity resolveActivity(Context ctx) {
         Activity a = DriggyMd3.findActivity(ctx);
         if (a != null && !a.isFinishing() && !a.isDestroyed()) return a;
@@ -803,5 +1190,9 @@ final class VideoChaptersHelper {
 
     private static int dp(Context ctx, int dp) {
         return Math.round(dp * ctx.getResources().getDisplayMetrics().density);
+    }
+
+    private static float dpF(Context ctx, float dp) {
+        return dp * ctx.getResources().getDisplayMetrics().density;
     }
 }

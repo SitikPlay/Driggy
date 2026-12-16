@@ -58,7 +58,7 @@ INSERT INTO badges (id, name, description, icon, sort_order) VALUES
     (
         'early_user',
         'Ранний пользователь',
-        'Один из первых участников сообщества Driggy.',
+        'Один из первых участников сообщества Driggy (выдаётся всем до 1 января).',
         'early_user',
         4
     )

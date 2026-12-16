@@ -201,6 +201,16 @@ class PatchesSmokeTest {
                 .registers 5
                 return p2
             .end method
+
+            .method public final LJIJI(Ljava/lang/Class;Ljava/lang/Object;Ljava/lang/String;Z)Ljava/lang/Object;
+                .registers 13
+                return-object p2
+            .end method
+
+            .method public final LJIJJLI(ZLjava/lang/String;ILjava/lang/Class;Ljava/lang/Object;I)Ljava/lang/Object;
+                .registers 24
+                return-object p5
+            .end method
         """.trimIndent()
 
         val fakeVideoCellSmali = """
@@ -278,6 +288,22 @@ class PatchesSmokeTest {
         val jump = lizInsns[2] as Instruction21t
         assertTrue("if-eqz target code offset must jump past prologue, was ${jump.codeOffset}", jump.codeOffset > 0)
 
+        val lijiInsns = flagReaderCls.methods.first { it.name == "LJIJI" }.implementation!!.instructions.toList()
+        assertEquals(Opcode.INVOKE_STATIC, lijiInsns[0].opcode)
+        val lijiRef = (lijiInsns[0] as ReferenceInstruction).reference as MethodReference
+        assertEquals("Ldev/driggy/tiktok/FlagsHook;->forcedObject", "${lijiRef.definingClass}->${lijiRef.name}")
+        assertEquals(Opcode.MOVE_RESULT_OBJECT, lijiInsns[1].opcode)
+        assertEquals(Opcode.IF_EQZ, lijiInsns[2].opcode)
+        assertTrue((lijiInsns[2] as Instruction21t).codeOffset > 0)
+        assertEquals(Opcode.RETURN_OBJECT, lijiInsns[3].opcode)
+
+        val hiObjInsns = flagReaderCls.methods.first { it.name == "LJIJJLI" }.implementation!!.instructions.toList()
+        assertEquals(Opcode.MOVE_OBJECT_FROM16, hiObjInsns[0].opcode)
+        assertEquals(Opcode.MOVE_OBJECT_FROM16, hiObjInsns[1].opcode)
+        assertEquals(Opcode.INVOKE_STATIC, hiObjInsns[2].opcode)
+        val hiRef = (hiObjInsns[2] as ReferenceInstruction).reference as MethodReference
+        assertEquals("Ldev/driggy/tiktok/FlagsHook;->forcedObject", "${hiRef.definingClass}->${hiRef.name}")
+
         val vvcCls = verifyCtx.dexEntries.first().classes().first {
             it.type == "Lcom/ss/android/ugc/aweme/feed/adapter/VideoViewCell;"
         }
@@ -289,6 +315,130 @@ class PatchesSmokeTest {
         }.toSet()
         assertTrue(vvcCalled.contains("Ldev/driggy/tiktok/PlayerHook;->onVideoFirstFrame"))
         assertTrue(vvcCalled.contains("Ldev/driggy/tiktok/PlayerHook;->onVideoProgress"))
+    }
+
+    @Test
+    fun `badges patch rewrites nicknames only in search, comments, profile protocol and transitive TextView subclasses`() {
+        val customLabelSmali = """
+            .class public final Lcom/example/CustomBadgeLabel;
+            .super Lcom/bytedance/tux/input/TuxTextView;
+
+            .method public setText(Ljava/lang/CharSequence;Landroid/widget/TextView${"$"}BufferType;)V
+                .registers 3
+                return-void
+            .end method
+
+            .method public append(Ljava/lang/CharSequence;)V
+                .registers 2
+                return-void
+            .end method
+        """.trimIndent()
+
+        val protocolSmali = """
+            .class public final Lcom/ss/android/ugc/profile/business/ur/nickname/ProfileInfoOtherNicknameProtocol;
+            .super Ljava/lang/Object;
+
+            .method public final LJJLL()Z
+                .registers 5
+                invoke-virtual {v0}, Lcom/ss/android/ugc/profile/platform/base/data/Describe;->getText()Ljava/lang/String;
+                move-result-object v1
+                invoke-virtual {v2}, Lcom/ss/android/ugc/aweme/profile/model/User;->getNickname()Ljava/lang/String;
+                move-result-object v1
+                invoke-virtual {v3, v1}, Lcom/example/CustomBadgeLabel;->setText(Ljava/lang/CharSequence;)V
+                const/4 v0, 0x1
+                return v0
+            .end method
+        """.trimIndent()
+
+        val accountHandleProtocolSmali = """
+            .class public final Lcom/ss/android/ugc/profile/business/ur/platform/AccountUserNameProtocol;
+            .super Ljava/lang/Object;
+
+            .method public final LJJLL()Z
+                .registers 4
+                invoke-virtual {v0}, Lcom/ss/android/ugc/profile/platform/base/data/Describe;->getText()Ljava/lang/String;
+                move-result-object v1
+                invoke-virtual {v2, v1}, Lcom/example/CustomBadgeLabel;->setText(Ljava/lang/CharSequence;)V
+                const/4 v0, 0x1
+                return v0
+            .end method
+        """.trimIndent()
+
+        val searchAndCommentSmali = """
+            .class public final Lcom/example/SearchPeopleCell;
+            .super Ljava/lang/Object;
+
+            .method public final bind(Lcom/ss/android/ugc/aweme/profile/model/User;Lcom/example/CustomBadgeLabel;Lcom/ss/android/ugc/aweme/comment/model/Comment;)V
+                .registers 6
+                invoke-virtual {p1}, Lcom/ss/android/ugc/aweme/profile/model/User;->getSearchUserDesc()Ljava/lang/String;
+                move-result-object v0
+                invoke-virtual {p2, v0}, Lcom/example/CustomBadgeLabel;->setText(Ljava/lang/CharSequence;)V
+                invoke-virtual {p1}, Lcom/ss/android/ugc/aweme/profile/model/User;->getSearchUserName()Ljava/lang/String;
+                move-result-object v0
+                invoke-virtual {p1}, Lcom/ss/android/ugc/aweme/profile/model/User;->getUniqueId()Ljava/lang/String;
+                move-result-object v0
+                invoke-virtual {p2, v0}, Lcom/example/CustomBadgeLabel;->append(Ljava/lang/CharSequence;)V
+                invoke-virtual {p3}, Lcom/ss/android/ugc/aweme/comment/model/Comment;->getReplyToUserName()Ljava/lang/String;
+                move-result-object v0
+                invoke-virtual {p3}, Lcom/ss/android/ugc/aweme/comment/model/Comment;->getReplyToNickName()Ljava/lang/String;
+                move-result-object v0
+                return-void
+            .end method
+        """.trimIndent()
+
+        val dexBytes = assembleSmaliToDexBytes(
+            "CustomBadgeLabel.smali" to customLabelSmali,
+            "ProfileInfoOtherNicknameProtocol.smali" to protocolSmali,
+            "AccountUserNameProtocol.smali" to accountHandleProtocolSmali,
+            "SearchPeopleCell.smali" to searchAndCommentSmali,
+        )
+        val entry = DexEntry("classes.dex", dexBytes, Opcodes.forApi(23))
+        val ctx = PatchExecutionContext(listOf(entry))
+        val outcome = BadgesPatch.apply(ctx)
+        assertEquals(PatchOutcome.Status.APPLIED, outcome.status)
+
+        val rebuilt = entry.rebuildIfDirty()
+        val verifyCtx = PatchExecutionContext(listOf(DexEntry("classes.dex", rebuilt, Opcodes.forApi(23))))
+        val classes = verifyCtx.dexEntries.first().classes().associateBy { it.type }
+
+        val protoInsns = classes.getValue("Lcom/ss/android/ugc/profile/business/ur/nickname/ProfileInfoOtherNicknameProtocol;")
+            .methods.first { it.name == "LJJLL" }.implementation!!.instructions.toList()
+        assertEquals(Opcode.INVOKE_STATIC_RANGE, protoInsns[0].opcode)
+        val bindRef = (protoInsns[0] as ReferenceInstruction).reference as MethodReference
+        assertEquals("Ldev/driggy/tiktok/BadgeHook;->bindProfileProtocol", "${bindRef.definingClass}->${bindRef.name}")
+        val protoCalled = protoInsns.filterIsInstance<ReferenceInstruction>()
+            .mapNotNull { it.reference as? MethodReference }
+            .map { "${it.definingClass}->${it.name}" }
+            .toSet()
+        assertTrue(protoCalled.contains("Ldev/driggy/tiktok/BadgeHook;->getProtocolDescribeText"))
+        assertTrue(protoCalled.contains("Ldev/driggy/tiktok/BadgeHook;->getNickname"))
+        assertTrue(protoCalled.contains("Ldev/driggy/tiktok/BadgeHook;->setText"))
+
+        val accountHandleCalled = classes.getValue("Lcom/ss/android/ugc/profile/business/ur/platform/AccountUserNameProtocol;")
+            .methods.first { it.name == "LJJLL" }.implementation!!.instructions
+            .filterIsInstance<ReferenceInstruction>()
+            .mapNotNull { it.reference as? MethodReference }
+            .map { "${it.definingClass}->${it.name}" }
+            .toSet()
+        assertTrue(!accountHandleCalled.contains("Ldev/driggy/tiktok/BadgeHook;->bindProfileProtocol"))
+        assertTrue(!accountHandleCalled.contains("Ldev/driggy/tiktok/BadgeHook;->getProtocolDescribeText"))
+        assertTrue(accountHandleCalled.contains("Lcom/ss/android/ugc/profile/platform/base/data/Describe;->getText"))
+
+        val searchCalled = classes.getValue("Lcom/example/SearchPeopleCell;")
+            .methods.first { it.name == "bind" }.implementation!!.instructions
+            .filterIsInstance<ReferenceInstruction>()
+            .mapNotNull { it.reference as? MethodReference }
+            .map { "${it.definingClass}->${it.name}" }
+            .toSet()
+        assertTrue(searchCalled.contains("Ldev/driggy/tiktok/BadgeHook;->getSearchUserDesc"))
+        assertTrue(searchCalled.contains("Ldev/driggy/tiktok/BadgeHook;->append"))
+        assertTrue(searchCalled.contains("Ldev/driggy/tiktok/BadgeHook;->getReplyToNickName"))
+        assertTrue(searchCalled.contains("Lcom/ss/android/ugc/aweme/profile/model/User;->getSearchUserName"))
+        assertTrue(searchCalled.contains("Lcom/ss/android/ugc/aweme/profile/model/User;->getUniqueId"))
+        assertTrue(searchCalled.contains("Lcom/ss/android/ugc/aweme/comment/model/Comment;->getReplyToUserName"))
+        assertTrue(!searchCalled.contains("Ldev/driggy/tiktok/BadgeHook;->getSearchUserName"))
+        assertTrue(!searchCalled.contains("Ldev/driggy/tiktok/BadgeHook;->getUniqueId"))
+        assertTrue(!searchCalled.contains("Ldev/driggy/tiktok/BadgeHook;->getReplyToUserName"))
     }
 
     @Test

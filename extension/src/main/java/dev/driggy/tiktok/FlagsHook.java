@@ -11,9 +11,13 @@ package dev.driggy.tiktok;
 
 import com.bytedance.ies.abmock.SettingsManager;
 
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Локальный реестр переопределений A/B-флагов и параметров экспериментов TikTok.
@@ -21,13 +25,17 @@ import java.util.Map;
 public final class FlagsHook {
 
     private static final int SPEED_LOCK_DISTANCE_DP = 72;
+    private static final Object ALL_BOOLEANS_TRUE_MARKER = new Object();
+    private static final ConcurrentHashMap<String, Object> OBJECT_CACHE =
+            new ConcurrentHashMap<String, Object>();
 
     private enum ToggleSource {
         HIDE_ADS,
         HIDE_SHOP,
         HIDE_PAUSE_SEARCH,
         SPEED_LOCK,
-        COMMENT_REPOST
+        COMMENT_REPOST,
+        TIKTOK_NEW_EMOJIS
     }
 
     private static final class FlagPolicy {
@@ -51,6 +59,8 @@ public final class FlagsHook {
                     return DriggyConfig.speedLock();
                 case COMMENT_REPOST:
                     return DriggyConfig.commentRepost();
+                case TIKTOK_NEW_EMOJIS:
+                    return DriggyConfig.tiktokNewEmojis();
                 default:
                     return false;
             }
@@ -84,6 +94,16 @@ public final class FlagsHook {
         map.put("tt_comment_repost_support_audio_and_live_photo", commentRepostInt);
         map.put("long_press_to_share_comment",
                 new FlagPolicy(ToggleSource.COMMENT_REPOST, Integer.valueOf(2)));
+
+        FlagPolicy newEmojiMode = new FlagPolicy(ToggleSource.TIKTOK_NEW_EMOJIS, Integer.valueOf(2));
+        map.put("tt_im_new_emoji", newEmojiMode);
+        map.put("tt_cmt_new_emoji", newEmojiMode);
+        map.put("tt_repost_new_emoji", newEmojiMode);
+        map.put("im_story_use_new_emoji",
+                new FlagPolicy(ToggleSource.TIKTOK_NEW_EMOJIS, Boolean.TRUE));
+        FlagPolicy allSurfacesOn = new FlagPolicy(ToggleSource.TIKTOK_NEW_EMOJIS, ALL_BOOLEANS_TRUE_MARKER);
+        map.put("tt_im_new_emoji_surfaces", allSurfacesOn);
+        map.put("tt_cmt_new_emoji_surfaces", allSurfacesOn);
 
         POLICIES = Collections.unmodifiableMap(map);
     }
@@ -132,16 +152,84 @@ public final class FlagsHook {
     }
 
     public static Object forcedObject(Class<?> expectedType, String key) {
-        if (expectedType == null) return null;
+        if (expectedType == null || key == null) return null;
         Object val = resolveOverride(key);
         if (val == null) return null;
+        if (val == ALL_BOOLEANS_TRUE_MARKER) {
+            return createAllBooleansTrueObject(expectedType, key);
+        }
         if ((expectedType == Boolean.class || expectedType == boolean.class) && val instanceof Boolean) {
             return val;
         }
         if ((expectedType == Integer.class || expectedType == int.class) && val instanceof Integer) {
             return val;
         }
+        if (expectedType.isInstance(val)) {
+            return val;
+        }
         return null;
+    }
+
+    private static Object createAllBooleansTrueObject(Class<?> expectedType, String key) {
+        if (expectedType.isPrimitive()
+                || expectedType == Boolean.class
+                || expectedType == Integer.class
+                || expectedType == Long.class
+                || expectedType == Float.class
+                || expectedType == Double.class
+                || expectedType == String.class) {
+            return null;
+        }
+        String cacheKey = expectedType.getName() + "|" + key;
+        Object cached = OBJECT_CACHE.get(cacheKey);
+        if (cached != null && expectedType.isInstance(cached)) {
+            return cached;
+        }
+        Object created = null;
+        try {
+            Constructor<?> zeroArg = expectedType.getDeclaredConstructor();
+            zeroArg.setAccessible(true);
+            created = zeroArg.newInstance();
+        } catch (Throwable ignored) {
+            try {
+                for (Constructor<?> ctor : expectedType.getDeclaredConstructors()) {
+                    Class<?>[] params = ctor.getParameterTypes();
+                    if (params.length == 0) continue;
+                    boolean allBooleans = true;
+                    for (Class<?> param : params) {
+                        if (param != boolean.class) {
+                            allBooleans = false;
+                            break;
+                        }
+                    }
+                    if (!allBooleans) continue;
+                    Object[] args = new Object[params.length];
+                    for (int i = 0; i < args.length; i++) {
+                        args[i] = Boolean.TRUE;
+                    }
+                    ctor.setAccessible(true);
+                    created = ctor.newInstance(args);
+                    break;
+                }
+            } catch (Throwable ignored2) {
+                return null;
+            }
+        }
+        if (created == null || !expectedType.isInstance(created)) {
+            return null;
+        }
+        try {
+            for (Field field : expectedType.getDeclaredFields()) {
+                if (!Modifier.isStatic(field.getModifiers()) && field.getType() == boolean.class) {
+                    field.setAccessible(true);
+                    field.setBoolean(created, true);
+                }
+            }
+        } catch (Throwable ignored) {
+            return null;
+        }
+        OBJECT_CACHE.putIfAbsent(cacheKey, created);
+        return OBJECT_CACHE.get(cacheKey);
     }
 
     // ------------------- Перехват статических вызовов SettingsManager

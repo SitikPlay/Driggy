@@ -30,18 +30,23 @@ import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.VelocityTracker;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.animation.DecelerateInterpolator;
 import android.view.animation.OvershootInterpolator;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+
+import java.lang.ref.WeakReference;
 
 /**
  * Компоненты Material 3 Expressive / Material You:
@@ -54,6 +59,7 @@ final class DriggyMd3 {
 
     private static final String TAG_UI = "DriggyUI";
     private static final int SNACKBAR_TAG_KEY = 0x4452534E; // "DRSN"
+    private static WeakReference<Dialog> activeDialogRef = new WeakReference<>(null);
 
     static final class Palette {
         final boolean dark;
@@ -344,7 +350,9 @@ final class DriggyMd3 {
         KEY,
         REFRESH,
         OPEN_IN_NEW,
-        CODE
+        CODE,
+        SMILE,
+        CHAPTERS
     }
 
     /**
@@ -947,6 +955,23 @@ final class DriggyMd3 {
                 c.drawPath(right, p);
                 break;
             }
+            case SMILE: {
+                c.drawCircle(cx, cy, r * 0.78f, p);
+                c.drawLine(cx - r * 0.28f, cy - r * 0.22f, cx - r * 0.28f, cy - r * 0.14f, p);
+                c.drawLine(cx + r * 0.28f, cy - r * 0.22f, cx + r * 0.28f, cy - r * 0.14f, p);
+                RectF mouth = new RectF(cx - r * 0.40f, cy - r * 0.24f, cx + r * 0.40f, cy + r * 0.42f);
+                c.drawArc(mouth, 20f, 140f, false, p);
+                break;
+            }
+            case CHAPTERS: {
+                c.drawLine(cx - r * 0.80f, cy, cx + r * 0.80f, cy, p);
+                Paint dotP = new Paint(p);
+                dotP.setStyle(Paint.Style.FILL);
+                c.drawCircle(cx - r * 0.48f, cy, r * 0.20f, dotP);
+                c.drawCircle(cx + r * 0.04f, cy, r * 0.24f, dotP);
+                c.drawCircle(cx + r * 0.56f, cy, r * 0.20f, dotP);
+                break;
+            }
             default:
                 break;
         }
@@ -1037,10 +1062,11 @@ final class DriggyMd3 {
             @Override
             public void run() {
                 try {
-                    View contentRoot = host.findViewById(android.R.id.content);
-                    if (!(contentRoot instanceof FrameLayout)) return;
-                    final FrameLayout hostFrame = (FrameLayout) contentRoot;
+                    FrameLayout targetFrame = resolveSnackbarHost(host);
+                    if (targetFrame == null) return;
+                    final FrameLayout hostFrame = targetFrame;
                     removeExistingSnackbar(hostFrame);
+                    final boolean insideDialog = hostFrame != host.findViewById(android.R.id.content);
 
                     Palette m3 = currentPalette(host);
                     final LinearLayout bar = new LinearLayout(host);
@@ -1049,7 +1075,7 @@ final class DriggyMd3 {
                     bar.setGravity(Gravity.CENTER_VERTICAL);
                     bar.setMinimumHeight(dp(host, 48));
                     bar.setPadding(dp(host, 16), dp(host, 10), dp(host, actionLabel != null ? 8 : 16), dp(host, 10));
-                    bar.setElevation(dp(host, 6));
+                    bar.setElevation(dp(host, 8));
 
                     GradientDrawable bg = new GradientDrawable();
                     bg.setColor(m3.inverseSurface);
@@ -1077,8 +1103,9 @@ final class DriggyMd3 {
                     FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                     lp.gravity = Gravity.BOTTOM;
-                    int margin = dp(host, 16);
-                    lp.setMargins(margin, 0, margin, dp(host, 20) + resolveNavBarBottomInset(host));
+                    int margin = dp(host, insideDialog ? 12 : 16);
+                    int bottomInset = insideDialog ? dp(host, 12) : dp(host, 20) + resolveBottomOverlayInset(host, hostFrame);
+                    lp.setMargins(margin, 0, margin, bottomInset);
                     bar.setAlpha(0f);
                     bar.setTranslationY(dp(host, 24));
                     hostFrame.addView(bar, lp);
@@ -1243,6 +1270,7 @@ final class DriggyMd3 {
             dialog.setContentView(wrapper, new ViewGroup.LayoutParams(
                     dialogWidth, ViewGroup.LayoutParams.WRAP_CONTENT));
             dialog.show();
+            activeDialogRef = new WeakReference<>(dialog);
             Window win = dialog.getWindow();
             if (win != null) {
                 win.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
@@ -1263,22 +1291,163 @@ final class DriggyMd3 {
         }
     }
 
+    private static final class SwipeSheetLayout extends LinearLayout {
+        private final Dialog dialog;
+        private final float dismissDragPx;
+        private final int touchSlop;
+        private ScrollView scroller;
+        private float headerBottomPx;
+        private float startRawY;
+        private float lastRawY;
+        private float lastDy;
+        private boolean dragging;
+        private boolean dismissing;
+        private VelocityTracker velocityTracker;
+
+        SwipeSheetLayout(Context context, Dialog dialog) {
+            super(context);
+            this.dialog = dialog;
+            this.dismissDragPx = dp(context, 78);
+            this.touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
+        }
+
+        void bindScrollContent(ScrollView scroller, float headerBottomPx) {
+            this.scroller = scroller;
+            this.headerBottomPx = headerBottomPx;
+        }
+
+        private boolean canStartDragDown(MotionEvent ev, float dy) {
+            if (dy <= touchSlop) return false;
+            if (ev.getY() <= headerBottomPx) return true;
+            return scroller == null || scroller.getScrollY() <= 0;
+        }
+
+        @Override
+        public boolean onInterceptTouchEvent(MotionEvent ev) {
+            if (dismissing) return true;
+            switch (ev.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    startRawY = ev.getRawY();
+                    lastRawY = startRawY;
+                    lastDy = 0f;
+                    dragging = false;
+                    trackVelocity(ev);
+                    break;
+                case MotionEvent.ACTION_MOVE:
+                    trackVelocity(ev);
+                    float dy = ev.getRawY() - startRawY;
+                    if (canStartDragDown(ev, dy)) {
+                        dragging = true;
+                        return true;
+                    }
+                    break;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    recycleVelocity();
+                    dragging = false;
+                    break;
+            }
+            return super.onInterceptTouchEvent(ev);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent ev) {
+            if (dismissing) return true;
+            trackVelocity(ev);
+            switch (ev.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    startRawY = ev.getRawY();
+                    lastRawY = startRawY;
+                    lastDy = 0f;
+                    dragging = ev.getY() <= headerBottomPx;
+                    return true;
+                case MotionEvent.ACTION_MOVE: {
+                    float rawY = ev.getRawY();
+                    float dy = Math.max(0f, rawY - startRawY);
+                    if (!dragging && dy > touchSlop) {
+                        dragging = true;
+                    }
+                    if (dragging) {
+                        lastDy = dy;
+                        lastRawY = rawY;
+                        setTranslationY(dy);
+                        float h = Math.max(dp(getContext(), 220), getHeight());
+                        setAlpha(Math.max(0.55f, 1f - 0.45f * (dy / h)));
+                        return true;
+                    }
+                    break;
+                }
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL: {
+                    float velY = 0f;
+                    if (velocityTracker != null) {
+                        velocityTracker.computeCurrentVelocity(1000);
+                        velY = velocityTracker.getYVelocity();
+                    }
+                    recycleVelocity();
+                    if (dragging) {
+                        dragging = false;
+                        float threshold = Math.min(dismissDragPx, Math.max(dp(getContext(), 56), getHeight() * 0.24f));
+                        if (lastDy > threshold || (velY > 900f && lastDy > dp(getContext(), 24))) {
+                            dismissing = true;
+                            float targetY = Math.max(dp(getContext(), 280), getHeight() + dp(getContext(), 32));
+                            animate().translationY(targetY).alpha(0f).setDuration(170L)
+                                    .setInterpolator(new DecelerateInterpolator())
+                                    .withEndAction(new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            try {
+                                                if (dialog.isShowing()) dialog.cancel();
+                                            } catch (Throwable ignored) {}
+                                        }
+                                    }).start();
+                        } else {
+                            animate().translationY(0f).alpha(1f).setDuration(180L)
+                                    .setInterpolator(new DecelerateInterpolator()).start();
+                        }
+                        return true;
+                    }
+                    break;
+                }
+            }
+            return super.onTouchEvent(ev);
+        }
+
+        private void trackVelocity(MotionEvent ev) {
+            if (velocityTracker == null) {
+                velocityTracker = VelocityTracker.obtain();
+            }
+            MotionEvent copy = MotionEvent.obtain(ev);
+            copy.setLocation(ev.getRawX(), ev.getRawY());
+            velocityTracker.addMovement(copy);
+            copy.recycle();
+        }
+
+        private void recycleVelocity() {
+            if (velocityTracker != null) {
+                velocityTracker.recycle();
+                velocityTracker = null;
+            }
+        }
+    }
+
     static Dialog showM3BottomSheet(Context context, Palette m3, String title, View contentView) {
         final Activity host = findActivity(context);
         if (host == null || host.isFinishing() || host.isDestroyed()) return null;
         try {
             final Dialog dialog = new Dialog(host);
             dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+            dialog.setCanceledOnTouchOutside(true);
 
             final int screenW = host.getResources().getDisplayMetrics().widthPixels;
             final int screenH = host.getResources().getDisplayMetrics().heightPixels;
             final int sheetWidth = Math.min(screenW, dp(host, 600));
             final int navBottom = resolveNavBarBottomInset(host);
 
-            final LinearLayout sheet = new LinearLayout(host);
+            final SwipeSheetLayout sheet = new SwipeSheetLayout(host, dialog);
             sheet.setOrientation(LinearLayout.VERTICAL);
             sheet.setMinimumWidth(sheetWidth);
-            sheet.setPadding(dp(host, 20), dp(host, 12), dp(host, 20), dp(host, 20) + navBottom);
+            sheet.setPadding(dp(host, 20), dp(host, 12), dp(host, 20), dp(host, 16) + navBottom);
             GradientDrawable bg = new GradientDrawable();
             bg.setColor(m3.surfaceContainerLow);
             float r = dp(host, 28);
@@ -1292,10 +1461,11 @@ final class DriggyMd3 {
             handle.setBackground(hBg);
             LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(dp(host, 36), dp(host, 4));
             hLp.gravity = Gravity.CENTER_HORIZONTAL;
-            hLp.bottomMargin = dp(host, 16);
+            boolean hasTitle = title != null && !title.isEmpty();
+            hLp.bottomMargin = dp(host, hasTitle ? 14 : 10);
             sheet.addView(handle, hLp);
 
-            if (title != null && !title.isEmpty()) {
+            if (hasTitle) {
                 TextView tv = new TextView(host);
                 tv.setText(title);
                 tv.setTextColor(m3.onSurface);
@@ -1303,10 +1473,11 @@ final class DriggyMd3 {
                 tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
                 LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                tLp.bottomMargin = dp(host, 14);
+                tLp.bottomMargin = dp(host, 12);
                 sheet.addView(tv, tLp);
             }
 
+            ScrollView scrollerRef = null;
             if (contentView != null) {
                 if (contentView.getParent() instanceof ViewGroup) {
                     ((ViewGroup) contentView.getParent()).removeView(contentView);
@@ -1332,13 +1503,16 @@ final class DriggyMd3 {
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
                 sheet.addView(scroller, new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                scrollerRef = scroller;
             }
+            sheet.bindScrollContent(scrollerRef, dp(host, hasTitle ? 92 : 44));
 
-            sheet.setTranslationY(dp(host, 120));
+            sheet.setTranslationY(dp(host, 140));
             sheet.setAlpha(0f);
             dialog.setContentView(sheet, new ViewGroup.LayoutParams(
                     sheetWidth, ViewGroup.LayoutParams.WRAP_CONTENT));
             dialog.show();
+            activeDialogRef = new WeakReference<>(dialog);
             Window win = dialog.getWindow();
             if (win != null) {
                 win.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
@@ -1359,6 +1533,70 @@ final class DriggyMd3 {
             Log.e(TAG_UI, "Ошибка отображения M3 BottomSheet", t);
             return null;
         }
+    }
+
+    private static FrameLayout resolveSnackbarHost(Activity host) {
+        if (host == null) return null;
+        try {
+            Dialog active = activeDialogRef.get();
+            if (active != null && active.isShowing() && findActivity(active.getContext()) == host) {
+                Window dWin = active.getWindow();
+                if (dWin != null) {
+                    View dContent = dWin.findViewById(android.R.id.content);
+                    if (dContent instanceof FrameLayout) {
+                        return (FrameLayout) dContent;
+                    }
+                    View dDecor = dWin.getDecorView();
+                    if (dDecor instanceof FrameLayout) {
+                        return (FrameLayout) dDecor;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        View root = host.findViewById(android.R.id.content);
+        return root instanceof FrameLayout ? (FrameLayout) root : null;
+    }
+
+    static void hideSoftInput(View view) {
+        if (view == null) return;
+        try {
+            InputMethodManager imm = (InputMethodManager)
+                    view.getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null && view.getWindowToken() != null) {
+                imm.hideSoftInputFromWindow(view.getWindowToken(), 0);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static void hideSoftInput(Dialog dialog) {
+        if (dialog == null || dialog.getWindow() == null) return;
+        hideSoftInput(dialog.getWindow().getDecorView());
+    }
+
+    private static int resolveBottomOverlayInset(Activity activity, View anchor) {
+        int base = resolveNavBarBottomInset(activity);
+        if (activity == null) return base;
+        try {
+            View target = anchor != null ? anchor : activity.getWindow().getDecorView();
+            if (Build.VERSION.SDK_INT >= 30 && target != null) {
+                WindowInsets insets = target.getRootWindowInsets();
+                if (insets != null) {
+                    int b = insets.getInsets(
+                            WindowInsets.Type.navigationBars() | WindowInsets.Type.ime()
+                    ).bottom;
+                    if (b > base) return b;
+                }
+            } else if (Build.VERSION.SDK_INT >= 23 && target != null) {
+                WindowInsets insets = target.getRootWindowInsets();
+                if (insets != null && insets.getSystemWindowInsetBottom() > base) {
+                    return insets.getSystemWindowInsetBottom();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return base;
     }
 
     private static int resolveNavBarBottomInset(Activity activity) {

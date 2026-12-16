@@ -180,6 +180,15 @@ class ApkZipAndBuildHelpersTests(unittest.TestCase):
                         data_offset = info.header_offset + 30 + nlen + elen
                         self.assertEqual(data_offset % align, 0)
 
+    def test_build_passes_extension_stubs_directory(self) -> None:
+        build_py = os.path.join(ROOT, "patcher", "build.py")
+        stubs_dir = os.path.join(os.path.dirname(ROOT), "extension", "src", "stubs", "java")
+        self.assertTrue(os.path.isdir(stubs_dir))
+        with open(build_py, "r", encoding="utf-8") as f:
+            src = f.read()
+        self.assertIn('"extension", "src", "stubs", "java"', src)
+        self.assertNotIn("stubs_dir=None,", src)
+
 
 class IsolationAndPrivacyTests(unittest.TestCase):
     def test_extension_has_no_network_apis(self) -> None:

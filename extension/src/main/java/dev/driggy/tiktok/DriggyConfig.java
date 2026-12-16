@@ -15,8 +15,11 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Properties;
 import java.util.Set;
@@ -43,6 +46,9 @@ public final class DriggyConfig {
     public static final String GITHUB_REPO = "SitikPlay/Driggy";
     public static final String DEFAULT_BADGE_API_URL = "https://driggy-api.vercel.app";
     private static final String LEGACY_BADGE_API_URL = "https://br-steep-meadow-bgyc3zkw-api.compute.c-9.eu-central-1.aws.neon.tech";
+    // 2027-01-01T00:00:00+03:00 (2026-12-31T21:00:00Z)
+    public static final long EARLY_USER_PROMO_DEADLINE_MS = 1798750800000L;
+    private static volatile String stickyWorkingApiUrl = "";
     public static final int DEFAULT_BADGE_SYNC_MINUTES = 30;
 
     // Ключи настроек
@@ -56,6 +62,8 @@ public final class DriggyConfig {
     public static final String KEY_PRIMARY_BADGE = "primary_badge_id";
     public static final String KEY_HIDDEN_BADGES = "hidden_badge_ids";
     public static final String KEY_LAST_SELF_UID = "last_self_uid";
+    private static final String KEY_EARLY_USER_UNLOCKED_UIDS = "early_user_unlocked_uids";
+    private static final String KEY_EARLY_USER_SYNCED_UIDS = "early_user_synced_uids";
     public static final String KEY_ADMIN_SECRET = "admin_api_secret";
     public static final String KEY_UI_THEME_MODE = "ui_theme_mode";
     public static final String KEY_ACCENT_MODE = "accent_mode";
@@ -85,9 +93,9 @@ public final class DriggyConfig {
     public static final String KEY_COPY_COMMENTS = "copy_comments";
     public static final String KEY_COMMENT_REPOST = "comment_repost";
     public static final String KEY_REPORT_AD_SHARE = "report_ad_share";
-    public static final String KEY_AI_AUTO_AD_SKIP = "ai_auto_ad_skip";
     public static final String KEY_VIDEO_CHAPTERS = "video_chapters";
     public static final String KEY_RUSSIAN_VOICE_SEARCH = "russian_voice_search";
+    public static final String KEY_TIKTOK_NEW_EMOJIS = "tiktok_new_emojis";
     public static final String KEY_FOCUS_LIMIT_MIN = "focus_limit_min";
 
     private static final String KEY_SKIN_PAGE = "skin_page";
@@ -137,13 +145,14 @@ public final class DriggyConfig {
     private static volatile Boolean cachedCopyComments;
     private static volatile Boolean cachedCommentRepost;
     private static volatile Boolean cachedReportAdShare;
-    private static volatile Boolean cachedAiAutoAdSkip;
     private static volatile Boolean cachedVideoChapters;
     private static volatile Boolean cachedRussianVoiceSearch;
+    private static volatile Boolean cachedTiktokNewEmojis;
     private static volatile Integer cachedFocusLimitMin;
     private static volatile Boolean cachedBadgesEnabled;
     private static volatile String cachedPrimaryBadgeId;
     private static volatile Set<String> cachedHiddenBadges;
+    private static volatile Set<String> cachedEarlyUnlockedUids;
 
     private DriggyConfig() {}
 
@@ -184,7 +193,7 @@ public final class DriggyConfig {
             ed.putInt(KEY_BADGE_SYNC_MINUTES, DEFAULT_BADGE_SYNC_MINUTES);
             ed.putBoolean(KEY_BADGES_ENABLED, true);
             ed.putInt(KEY_UI_THEME_MODE, THEME_MATERIAL_YOU);
-            ed.putInt(KEY_ACCENT_MODE, Build.VERSION.SDK_INT >= 31 ? ACCENT_MODE_MATERIAL_YOU : ACCENT_MODE_CUSTOM);
+            ed.putInt(KEY_ACCENT_MODE, defaultAccentMode());
             ed.putInt(KEY_ACCENT_COLOR, DEFAULT_ACCENT);
             ed.putBoolean(KEY_LOADING_SHAPES, true);
             ed.putBoolean(KEY_DISGUISE_TIKTOK, false);
@@ -208,9 +217,9 @@ public final class DriggyConfig {
             ed.putBoolean(KEY_COPY_COMMENTS, true);
             ed.putBoolean(KEY_COMMENT_REPOST, true);
             ed.putBoolean(KEY_REPORT_AD_SHARE, true);
-            ed.putBoolean(KEY_AI_AUTO_AD_SKIP, true);
             ed.putBoolean(KEY_VIDEO_CHAPTERS, true);
             ed.putBoolean(KEY_RUSSIAN_VOICE_SEARCH, true);
+            ed.putBoolean(KEY_TIKTOK_NEW_EMOJIS, true);
             ed.putInt(KEY_FOCUS_LIMIT_MIN, 0);
             ed.putBoolean(KEY_INITIALIZED, true);
             ed.apply();
@@ -290,9 +299,14 @@ public final class DriggyConfig {
         }
     }
 
+    private static int defaultAccentMode() {
+        return Build.VERSION.SDK_INT >= 31 ? ACCENT_MODE_MATERIAL_YOU : ACCENT_MODE_CUSTOM;
+    }
+
     public static int accentMode() {
         SharedPreferences sp = prefs();
-        return sp == null ? ACCENT_MODE_CUSTOM : sp.getInt(KEY_ACCENT_MODE, ACCENT_MODE_CUSTOM);
+        int fallback = defaultAccentMode();
+        return sp == null ? fallback : sp.getInt(KEY_ACCENT_MODE, fallback);
     }
 
     public static int storedAccentColor() {
@@ -423,16 +437,16 @@ public final class DriggyConfig {
         return readCachedBool(cachedReportAdShare, KEY_REPORT_AD_SHARE, true, v -> cachedReportAdShare = v);
     }
 
-    public static boolean aiAutoAdSkip() {
-        return readCachedBool(cachedAiAutoAdSkip, KEY_AI_AUTO_AD_SKIP, true, v -> cachedAiAutoAdSkip = v);
-    }
-
     public static boolean videoChaptersEnabled() {
         return readCachedBool(cachedVideoChapters, KEY_VIDEO_CHAPTERS, true, v -> cachedVideoChapters = v);
     }
 
     public static boolean russianVoiceSearch() {
         return readCachedBool(cachedRussianVoiceSearch, KEY_RUSSIAN_VOICE_SEARCH, true, v -> cachedRussianVoiceSearch = v);
+    }
+
+    public static boolean tiktokNewEmojis() {
+        return readCachedBool(cachedTiktokNewEmojis, KEY_TIKTOK_NEW_EMOJIS, true, v -> cachedTiktokNewEmojis = v);
     }
 
     public static boolean googleAuthFallback() {
@@ -445,16 +459,51 @@ public final class DriggyConfig {
     }
 
     public static String backendBaseUrl() {
-        return badgeApiUrl();
+        List<String> urls = apiBaseUrls();
+        return urls.isEmpty() ? "" : urls.get(0);
+    }
+
+    public static List<String> apiBaseUrls() {
+        LinkedHashSet<String> out = new LinkedHashSet<String>();
+        String sticky = normalizeBaseUrl(stickyWorkingApiUrl);
+        if (!sticky.isEmpty() && sticky.startsWith("https://")) {
+            out.add(sticky);
+        }
+        String primary = badgeApiUrl();
+        if (!primary.isEmpty() && primary.startsWith("https://")) {
+            out.add(primary);
+        }
+        String fallback = normalizeBaseUrl(LEGACY_BADGE_API_URL);
+        if (!fallback.isEmpty() && fallback.startsWith("https://")) {
+            out.add(fallback);
+        }
+        String def = normalizeBaseUrl(DEFAULT_BADGE_API_URL);
+        if (!def.isEmpty() && def.startsWith("https://")) {
+            out.add(def);
+        }
+        return new ArrayList<String>(out);
+    }
+
+    public static void rememberWorkingApiBaseUrl(String baseUrl) {
+        String clean = normalizeBaseUrl(baseUrl);
+        if (!clean.isEmpty() && clean.startsWith("https://")) {
+            stickyWorkingApiUrl = clean;
+        }
+    }
+
+    private static String normalizeBaseUrl(String raw) {
+        if (raw == null) return "";
+        String clean = raw.trim();
+        while (clean.endsWith("/")) {
+            clean = clean.substring(0, clean.length() - 1);
+        }
+        return clean;
     }
 
     public static String badgeApiUrl() {
         SharedPreferences sp = prefs();
         String saved = sp != null ? sp.getString(KEY_BADGE_API_URL, "") : "";
-        String candidate = (saved != null && !saved.trim().isEmpty()) ? saved.trim() : DEFAULT_BADGE_API_URL.trim();
-        while (candidate.endsWith("/")) {
-            candidate = candidate.substring(0, candidate.length() - 1);
-        }
+        String candidate = normalizeBaseUrl((saved != null && !saved.trim().isEmpty()) ? saved : DEFAULT_BADGE_API_URL);
         if (LEGACY_BADGE_API_URL.equalsIgnoreCase(candidate)) {
             candidate = DEFAULT_BADGE_API_URL;
             if (sp != null) {
@@ -578,6 +627,87 @@ public final class DriggyConfig {
         if (sp != null && !clean.equals(sp.getString(KEY_LAST_SELF_UID, ""))) {
             sp.edit().putString(KEY_LAST_SELF_UID, clean).apply();
         }
+        ensureSelfEarlyUserEligible(clean);
+    }
+
+    public static boolean isEarlyUserPromoActive() {
+        return System.currentTimeMillis() < EARLY_USER_PROMO_DEADLINE_MS;
+    }
+
+    public static boolean isEarlyUserUnlockedForUid(String uid) {
+        if (uid == null) return false;
+        String clean = uid.trim();
+        if (clean.isEmpty()) return false;
+        return earlyUserUnlockedUids().contains(clean);
+    }
+
+    /**
+     * До 1 января разблокирует значок «Ранний пользователь» для текущего UID и сохраняет его навсегда.
+     */
+    public static boolean ensureSelfEarlyUserEligible(String uid) {
+        if (uid == null) return false;
+        String clean = uid.trim();
+        if (!clean.matches("^\\d{4,32}$")) return false;
+        Set<String> current = earlyUserUnlockedUids();
+        if (current.contains(clean)) return true;
+        if (!isEarlyUserPromoActive()) return false;
+        Set<String> updated = new HashSet<String>(current);
+        updated.add(clean);
+        SharedPreferences sp = prefs();
+        if (sp != null) {
+            sp.edit().putString(KEY_EARLY_USER_UNLOCKED_UIDS, joinCsv(updated)).apply();
+        }
+        cachedEarlyUnlockedUids = Collections.unmodifiableSet(updated);
+        return true;
+    }
+
+    public static boolean isEarlyUserSyncedForUid(String uid) {
+        if (uid == null) return false;
+        String clean = uid.trim();
+        if (clean.isEmpty()) return false;
+        return readCsvPrefSet(KEY_EARLY_USER_SYNCED_UIDS).contains(clean);
+    }
+
+    public static void markEarlyUserSyncedUid(String uid) {
+        if (uid == null) return;
+        String clean = uid.trim();
+        if (!clean.matches("^\\d{4,32}$")) return;
+        SharedPreferences sp = prefs();
+        if (sp == null) return;
+        Set<String> set = new HashSet<String>(readCsvPrefSet(KEY_EARLY_USER_SYNCED_UIDS));
+        if (set.add(clean)) {
+            sp.edit().putString(KEY_EARLY_USER_SYNCED_UIDS, joinCsv(set)).apply();
+        }
+    }
+
+    private static Set<String> earlyUserUnlockedUids() {
+        Set<String> known = cachedEarlyUnlockedUids;
+        if (known != null) return known;
+        Set<String> parsed = readCsvPrefSet(KEY_EARLY_USER_UNLOCKED_UIDS);
+        cachedEarlyUnlockedUids = parsed;
+        return parsed;
+    }
+
+    private static Set<String> readCsvPrefSet(String key) {
+        SharedPreferences sp = prefs();
+        String raw = sp != null ? sp.getString(key, "") : "";
+        Set<String> parsed = new HashSet<String>();
+        if (raw != null && !raw.trim().isEmpty()) {
+            for (String part : raw.split(",")) {
+                String clean = part.trim();
+                if (!clean.isEmpty()) parsed.add(clean);
+            }
+        }
+        return Collections.unmodifiableSet(parsed);
+    }
+
+    private static String joinCsv(Set<String> items) {
+        StringBuilder sb = new StringBuilder();
+        for (String item : items) {
+            if (sb.length() > 0) sb.append(',');
+            sb.append(item);
+        }
+        return sb.toString();
     }
 
     public static String adminSecret() {
@@ -660,13 +790,14 @@ public final class DriggyConfig {
         cachedCopyComments = null;
         cachedCommentRepost = null;
         cachedReportAdShare = null;
-        cachedAiAutoAdSkip = null;
         cachedVideoChapters = null;
         cachedRussianVoiceSearch = null;
+        cachedTiktokNewEmojis = null;
         cachedFocusLimitMin = null;
         cachedBadgesEnabled = null;
         cachedPrimaryBadgeId = null;
         cachedHiddenBadges = null;
+        cachedEarlyUnlockedUids = null;
     }
 
     private static Properties loadPropertiesFile(Context context) {

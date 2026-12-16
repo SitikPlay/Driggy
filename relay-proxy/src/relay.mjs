@@ -6,6 +6,7 @@ const ALLOWED_EXACT = new Set([
   "/health",
   "/v1/badges/snapshot",
   "/v1/badges/prefix",
+  "/v1/badges/early-user",
   "/v1/ads/segments",
   "/v1/ads/report",
   "/v1/ads/auto-analyze",

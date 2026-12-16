@@ -193,3 +193,26 @@ test("relay forwards /v1/videos/chapters and /v1/voice/transcribe routes", async
     "https://example.invalid/v1/voice/transcribe",
   ]);
 });
+
+test("relay forwards POST /v1/badges/early-user to upstream", async () => {
+  let seenUrl = "";
+  let seenBody = "";
+  const req = Readable.from([Buffer.from(JSON.stringify({ uid: "7703223534797898774" }))]);
+  req.url = "/v1/badges/early-user";
+  req.method = "POST";
+  req.headers = { "content-type": "application/json" };
+  const res = makeMockRes();
+
+  await forwardNodeHttp(req, res, {
+    upstreamUrl: "https://example.invalid",
+    fetchImpl: async (url, init) => {
+      seenUrl = url;
+      seenBody = Buffer.from(init.body).toString("utf8");
+      return new Response(JSON.stringify({ ok: true, granted: true }), { status: 200 });
+    },
+  });
+
+  assert.equal(seenUrl, "https://example.invalid/v1/badges/early-user");
+  assert.equal(JSON.parse(seenBody).uid, "7703223534797898774");
+  assert.equal(res.statusCode, 200);
+});

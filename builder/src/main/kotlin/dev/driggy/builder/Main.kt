@@ -116,7 +116,7 @@ fun main(args: Array<String>) {
     val keystoreFile = keystorePath?.let { File(it) } ?: File(workDir, "driggy-release.p12")
     val outFile = outputPath?.let {
         File(it).let { f -> if (f.isAbsolute) f else File(projectRoot, it) }
-    } ?: File(distDir, "driggy-tiktok-$verName.apk")
+    } ?: File(distDir, "Driggy $verName.apk")
 
     val selectedPatches = DriggyPatches.byIds(disabledIds)
     println("==> Применение патчей (${selectedPatches.size} шт.)...")
@@ -225,12 +225,12 @@ private fun printUsage() {
 
         Использование:
           .\gradlew.bat :builder:run --args="--download"
-          .\gradlew.bat :builder:run --args="--input TikTok_47.9.3.apk --install"
+          .\gradlew.bat :builder:run --args="--input TikTok_48.2.4.apks --install"
 
         Параметры:
-          --download, -d         Скачать официальный TikTok 47.9.3 (с проверкой SHA-256 подписи)
+          --download, -d         Скачать официальный TikTok (с проверкой SHA-256 подписи)
           --input, -i <путь>     Путь к локальному APK, .apks, .apkm или .xapk
-          --out, -o <путь>       Куда сохранить итоговый APK (по умолчанию dist/driggy-tiktok-<ver>.apk)
+          --out, -o <путь>       Куда сохранить итоговый APK (по умолчанию dist/Driggy <ver>.apk)
           --keystore, -k <путь>  Файл .p12 для подписи релиза (создаётся автоматически при первом запуске)
           --badges, -b <путь>    Конфиг локальных значков (по умолчанию config/badges.json)
           --disable <ids>        Отключить патчи по ID через запятую

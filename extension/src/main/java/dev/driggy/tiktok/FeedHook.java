@@ -15,10 +15,14 @@ import com.ss.android.ugc.aweme.feed.model.FeedItemList;
 import com.ss.android.ugc.aweme.feed.model.Video;
 import com.ss.android.ugc.aweme.search.pages.result.topsearch.core.model.SearchMixFeedList;
 
+import org.json.JSONObject;
+
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Локальная фильтрация публикаций в ленте и поиске, а также скрытие верхней кнопки LIVE.
@@ -52,8 +56,14 @@ public final class FeedHook {
     private static volatile boolean commerceAuthChecked;
     private static volatile Method cachedAigcInfoGetter;
     private static volatile boolean aigcInfoChecked;
+    private static volatile Method cachedC2paInfoGetter;
+    private static volatile boolean c2paInfoChecked;
     private static volatile Method cachedModAigcInfoGetter;
     private static volatile boolean modAigcInfoChecked;
+
+    private static final ConcurrentHashMap<Class<?>, Method> WRAPPER_AWEME_GETTERS =
+            new ConcurrentHashMap<Class<?>, Method>();
+    private static volatile Method cachedSentinelNoMethod;
 
     private FeedHook() {}
 
@@ -125,10 +135,10 @@ public final class FeedHook {
     }
 
     private static boolean matchesDropCriteria(Object entry, FilterSnapshot cfg) {
-        if (!(entry instanceof Aweme)) {
+        Aweme aweme = extractAwemeElement(entry);
+        if (aweme == null) {
             return false;
         }
-        Aweme aweme = (Aweme) entry;
         if (cfg.ads && isAdOrSponsored(aweme)) return true;
         if (cfg.live && isLiveEntry(aweme)) return true;
         if (cfg.photos && isPhotoCarousel(aweme)) return true;
@@ -273,10 +283,51 @@ public final class FeedHook {
     }
 
     /**
-     * Проверяет штатные AIGC-структуры TikTok ({@code Aweme.getAigcInfo()} и
-     * {@code Aweme.getModerationAigcInfo()}) на пометку контента, созданного ИИ.
+     * Извлекает {@link Aweme} напрямую или из обёртки выдачи поиска (например {@code SearchMixFeed}).
      */
-    static boolean isAiGeneratedContent(Aweme aweme) {
+    private static Aweme extractAwemeElement(Object entry) {
+        if (entry == null) return null;
+        if (entry instanceof Aweme) return (Aweme) entry;
+        Class<?> cls = entry.getClass();
+        Method sentinel = noMethodSentinel();
+        Method getter = WRAPPER_AWEME_GETTERS.get(cls);
+        if (getter == null) {
+            Method resolved = sentinel;
+            try {
+                Method candidate = cls.getMethod("getAweme");
+                if (Aweme.class.isAssignableFrom(candidate.getReturnType())) {
+                    resolved = candidate;
+                }
+            } catch (Throwable ignored) {
+            }
+            WRAPPER_AWEME_GETTERS.putIfAbsent(cls, resolved);
+            getter = WRAPPER_AWEME_GETTERS.get(cls);
+        }
+        if (getter == null || getter == sentinel) return null;
+        try {
+            Object val = getter.invoke(entry);
+            return val instanceof Aweme ? (Aweme) val : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static Method noMethodSentinel() {
+        if (cachedSentinelNoMethod == null) {
+            try {
+                cachedSentinelNoMethod = FeedHook.class.getDeclaredMethod("noMethodSentinel");
+            } catch (Throwable ignored) {
+            }
+        }
+        return cachedSentinelNoMethod;
+    }
+
+    /**
+     * Проверяет штатные структуры TikTok ({@code Aweme.getAigcInfo()}, {@code Aweme.getC2paInfo()},
+     * {@code Aweme.getModerationAigcInfo()} и {@code AwemeRawAd.getAdAigcLabel()}) по официальной
+     * метке самого TikTok «Содержит контент, созданный ИИ», без обращения к нейросети.
+     */
+    public static boolean isAiGeneratedContent(Aweme aweme) {
         if (aweme == null) return false;
         try {
             Object aigc = invokeZeroArg(resolveAigcInfoGetter(), aweme);
@@ -288,21 +339,89 @@ public final class FeedHook {
         } catch (Throwable ignored) {
         }
         try {
+            Object c2pa = invokeZeroArg(resolveC2paInfoGetter(), aweme);
+            if (c2pa != null && isC2paAiLabeled(c2pa)) {
+                return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
             Object modAigc = invokeZeroArg(resolveModAigcInfoGetter(), aweme);
             if (modAigc != null) {
-                if (readBoolMethod(modAigc, "isSuspectedAI")) return true;
-                if (readIntField(modAigc, "aigcSpecialLabel") > 0) return true;
                 if (readIntField(modAigc, "moderationAigcLabelType") > 0) return true;
-                if (readIntField(modAigc, "moderationUserLabelStatus") > 0) return true;
+                if (readIntField(modAigc, "aigcSpecialLabel") > 0) return true;
+                String seg = readStringField(modAigc, "moderationCreatorSegment");
+                if ("short_drama_aigc".equals(seg)) return true;
+                if (readBoolMethod(modAigc, "isSuspectedAI")) return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            Object rawAd = invokeZeroArg(resolveRawAdGetter(), aweme);
+            if (rawAd != null) {
+                Object adLabel = rawAd.getClass().getMethod("getAdAigcLabel").invoke(rawAd);
+                if (adLabel != null) {
+                    String txt = readStringField(adLabel, "text");
+                    if (txt != null && !txt.trim().isEmpty()) return true;
+                }
             }
         } catch (Throwable ignored) {
         }
         return false;
     }
 
+    private static boolean isC2paAiLabeled(Object c2pa) {
+        String aigcSrc = readStringField(c2pa, "aigcSrc");
+        if (aigcSrc != null && !aigcSrc.trim().isEmpty()) {
+            String lower = aigcSrc.toLowerCase(Locale.ROOT);
+            if (lower.contains("meta_contain_c2pa") || lower.contains("tiktok_ep_ai_create")) {
+                return true;
+            }
+            int nonEmptyParts = 0;
+            for (String part : aigcSrc.split(",")) {
+                if (!part.trim().isEmpty()) {
+                    nonEmptyParts++;
+                    if (nonEmptyParts > 1) return true;
+                }
+            }
+        }
+        String extra = readStringField(c2pa, "c2paExtraData");
+        if (extra != null && extra.contains("aigcPercentageType")) {
+            try {
+                JSONObject obj = new JSONObject(extra);
+                if (obj.optInt("aigcPercentageType", 0) > 0) return true;
+            } catch (Throwable ignored) {
+            }
+        }
+        return false;
+    }
+
+    private static boolean readBoolField(Object target, String fieldName) {
+        try {
+            Field f = findField(target.getClass(), fieldName);
+            if (f == null) return false;
+            f.setAccessible(true);
+            Object v = f.get(target);
+            return Boolean.TRUE.equals(v);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static Field findField(Class<?> cls, String name) {
+        for (Class<?> c = cls; c != null && c != Object.class; c = c.getSuperclass()) {
+            try {
+                return c.getDeclaredField(name);
+            } catch (NoSuchFieldException ignored) {
+            }
+        }
+        return null;
+    }
+
     private static int readIntField(Object target, String fieldName) {
         try {
-            java.lang.reflect.Field f = target.getClass().getDeclaredField(fieldName);
+            Field f = findField(target.getClass(), fieldName);
+            if (f == null) return 0;
             f.setAccessible(true);
             Object v = f.get(target);
             return v instanceof Number ? ((Number) v).intValue() : 0;
@@ -311,13 +430,14 @@ public final class FeedHook {
         }
     }
 
-    private static boolean readBoolField(Object target, String fieldName) {
+    private static String readStringField(Object target, String fieldName) {
         try {
             java.lang.reflect.Field f = target.getClass().getDeclaredField(fieldName);
             f.setAccessible(true);
-            return Boolean.TRUE.equals(f.get(target));
+            Object v = f.get(target);
+            return v instanceof String ? (String) v : null;
         } catch (Throwable ignored) {
-            return false;
+            return null;
         }
     }
 
@@ -505,6 +625,18 @@ public final class FeedHook {
             }
         }
         return cachedAigcInfoGetter;
+    }
+
+    private static Method resolveC2paInfoGetter() {
+        if (!c2paInfoChecked) {
+            synchronized (FeedHook.class) {
+                if (!c2paInfoChecked) {
+                    cachedC2paInfoGetter = resolveOptionalAwemeMethod("getC2paInfo");
+                    c2paInfoChecked = true;
+                }
+            }
+        }
+        return cachedC2paInfoGetter;
     }
 
     private static Method resolveModAigcInfoGetter() {

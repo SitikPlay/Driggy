@@ -14,6 +14,7 @@ import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.builder.MutableMethodImplementation
 import com.android.tools.smali.dexlib2.builder.instruction.BuilderInstruction11x
 import com.android.tools.smali.dexlib2.builder.instruction.BuilderInstruction21t
+import com.android.tools.smali.dexlib2.builder.instruction.BuilderInstruction22x
 import com.android.tools.smali.dexlib2.builder.instruction.BuilderInstruction35c
 import com.android.tools.smali.dexlib2.builder.instruction.BuilderInstruction3rc
 import com.android.tools.smali.dexlib2.dexbacked.FastDexMethodScanner
@@ -335,15 +336,19 @@ object PlayerEnhancementsPatch : BytecodePatch {
         impl: com.android.tools.smali.dexlib2.iface.MethodImplementation,
     ): MutableMethodImplementation? {
         val ret = method.returnType
-        val spec = returnTypeSpecs[ret] ?: return null
+        val spec = returnTypeSpecs[ret]
+        val isObjectGetter = ret == "Ljava/lang/Object;"
+        if (spec == null && !isObjectGetter) return null
         val params = method.parameterTypes.map { it.toString() }
         val strIdx = params.indexOf("Ljava/lang/String;")
         if (strIdx < 0 || params.lastIndexOf("Ljava/lang/String;") != strIdx) return null
+        val clsIdx = if (isObjectGetter) params.indexOf("Ljava/lang/Class;") else -1
+        if (isObjectGetter && (clsIdx < 0 || params.lastIndexOf("Ljava/lang/Class;") != clsIdx)) return null
         if (impl.tryBlocks.any { it.startCodeAddress == 0 }) return null
 
         val insns = impl.instructions.toList()
         if (insns.isEmpty()) return null
-        val alreadyHooked = insns.take(4).any {
+        val alreadyHooked = insns.take(5).any {
             ((it as? ReferenceInstruction)?.reference as? MethodReference)?.definingClass == FLAGS_HOOK
         }
         if (alreadyHooked) return null
@@ -352,18 +357,52 @@ object PlayerEnhancementsPatch : BytecodePatch {
         val paramRegCount = (if (isStatic) 0 else 1) +
             params.fold(0) { acc, t -> acc + if (t == "J" || t == "D") 2 else 1 }
         val localCount = impl.registerCount - paramRegCount
-        val minLocalsNeeded = if (spec.isWide) 2 else 1
-        if (localCount < minLocalsNeeded) return null
-
-        var keyReg = localCount + (if (isStatic) 0 else 1)
-        for (i in 0 until strIdx) {
-            keyReg += if (params[i] == "J" || params[i] == "D") 2 else 1
+        val paramBase = localCount + (if (isStatic) 0 else 1)
+        fun paramRegAt(index: Int): Int {
+            var reg = paramBase
+            for (i in 0 until index) {
+                reg += if (params[i] == "J" || params[i] == "D") 2 else 1
+            }
+            return reg
         }
 
+        val keyReg = paramRegAt(strIdx)
         val mutable = MutableMethodImplementation(impl)
         // Создаём метку на текущей первой инструкции (индекс 0) до вставки пролога:
         // вставка пролога в индекс 0 оставит метку привязанной к оригинальной первой инструкции!
         val continueLabel = mutable.newLabelForIndex(0)
+
+        if (isObjectGetter) {
+            val clsReg = paramRegAt(clsIdx)
+            val needMoveToLow = clsReg >= 16 || keyReg >= 16
+            if (localCount < (if (needMoveToLow) 2 else 1)) return null
+            val forcedObjRef = ImmutableMethodReference(
+                FLAGS_HOOK,
+                "forcedObject",
+                listOf("Ljava/lang/Class;", "Ljava/lang/String;"),
+                "Ljava/lang/Object;",
+            )
+            val prologue = buildList {
+                val (argCls, argKey) = if (needMoveToLow) {
+                    add(BuilderInstruction22x(Opcode.MOVE_OBJECT_FROM16, 0, clsReg))
+                    add(BuilderInstruction22x(Opcode.MOVE_OBJECT_FROM16, 1, keyReg))
+                    0 to 1
+                } else {
+                    clsReg to keyReg
+                }
+                add(BuilderInstruction35c(Opcode.INVOKE_STATIC, 2, argCls, argKey, 0, 0, 0, forcedObjRef))
+                add(BuilderInstruction11x(Opcode.MOVE_RESULT_OBJECT, 0))
+                add(BuilderInstruction21t(Opcode.IF_EQZ, 0, continueLabel))
+                add(BuilderInstruction11x(Opcode.RETURN_OBJECT, 0))
+            }
+            for (i in prologue.indices) {
+                mutable.addInstruction(i, prologue[i])
+            }
+            return mutable
+        }
+
+        val minLocalsNeeded = if (spec!!.isWide) 2 else 1
+        if (localCount < minLocalsNeeded) return null
 
         val forcedRef = ImmutableMethodReference(
             FLAGS_HOOK,

@@ -20,12 +20,15 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.Proxy;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -49,6 +52,24 @@ public final class BadgeSyncClient {
     private static final String KEY_ETAG = "badge_snapshot_etag";
     private static final String KEY_LAST_ATTEMPT_MS = "badge_snapshot_last_attempt_ms";
     private static final String KEY_LAST_SUCCESS_MS = "badge_snapshot_last_success_ms";
+
+    static final class HttpResult {
+        final int code;
+        final String body;
+        final String etag;
+        final String baseUrl;
+
+        HttpResult(int code, String body, String etag, String baseUrl) {
+            this.code = code;
+            this.body = body != null ? body : "";
+            this.etag = etag != null ? etag : "";
+            this.baseUrl = baseUrl != null ? baseUrl : "";
+        }
+
+        boolean is2xx() {
+            return code >= 200 && code < 300;
+        }
+    }
 
     public interface SyncListener {
         void onCompleted(boolean ok, boolean updated, String statusMessage);
@@ -81,8 +102,76 @@ public final class BadgeSyncClient {
     private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
     private static final ExecutorService ADMIN_EXECUTOR = Executors.newSingleThreadExecutor();
     private static final AtomicBoolean IN_FLIGHT = new AtomicBoolean(false);
+    private static final Set<String> EARLY_CLAIM_IN_FLIGHT = Collections.synchronizedSet(new HashSet<String>());
 
     private BadgeSyncClient() {}
+
+    /**
+     * До 1 января автоматически регистрирует значок «Ранний пользователь» на сервере для текущего UID
+     * (идемпотентно; просматриваемые чужие профили сюда никогда не передаются).
+     */
+    public static void claimEarlyUserIfDueAsync(final Context context, final String uid, final SyncListener listener) {
+        if (context == null || uid == null) return;
+        final String cleanUid = uid.trim();
+        if (!cleanUid.matches("^\\d{4,32}$")) return;
+        boolean eligible = DriggyConfig.ensureSelfEarlyUserEligible(cleanUid);
+        if (!eligible || !DriggyConfig.isEarlyUserPromoActive()) {
+            if (listener != null) listener.onCompleted(true, false, "Акция «Ранний пользователь» уже завершена");
+            return;
+        }
+        if (DriggyConfig.isEarlyUserSyncedForUid(cleanUid)) {
+            if (listener != null) listener.onCompleted(true, false, "Значок «Ранний пользователь» активен");
+            return;
+        }
+        if (DriggyConfig.apiBaseUrls().isEmpty()) {
+            if (listener != null) listener.onCompleted(false, false, "Значок «Ранний пользователь» активирован локально");
+            return;
+        }
+        if (!EARLY_CLAIM_IN_FLIGHT.add(cleanUid)) {
+            return;
+        }
+
+        final Context appCtx = context.getApplicationContext() != null ? context.getApplicationContext() : context;
+        EXECUTOR.execute(new Runnable() {
+            @Override
+            public void run() {
+                SyncOutcome res = null;
+                try {
+                    JSONObject body = new JSONObject();
+                    body.put("uid", cleanUid);
+                    HttpResult postRes = executePostWithFailover(
+                            appCtx,
+                            "/v1/badges/early-user",
+                            body.toString().getBytes(StandardCharsets.UTF_8),
+                            null,
+                            7000,
+                            10000
+                    );
+                    if (postRes.is2xx() && !postRes.body.isEmpty()) {
+                        JSONObject json = new JSONObject(postRes.body);
+                        boolean active = json.optBoolean("active", true);
+                        boolean granted = json.optBoolean("granted", false);
+                        if (granted || !active) {
+                            DriggyConfig.markEarlyUserSyncedUid(cleanUid);
+                        }
+                        if (granted) {
+                            SharedPreferences prefs = DriggyConfig.prefs();
+                            if (prefs != null) prefs.edit().remove(KEY_ETAG).apply();
+                            SyncOutcome synced = performSnapshotSyncBlocking(appCtx, false);
+                            res = new SyncOutcome(true, synced.updated, "Выдан значок «Ранний пользователь»");
+                        }
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "Не удалось закрепить значок «Ранний пользователь» на сервере", t);
+                } finally {
+                    EARLY_CLAIM_IN_FLIGHT.remove(cleanUid);
+                }
+                if (listener != null && res != null) {
+                    listener.onCompleted(res.ok, res.updated, res.message);
+                }
+            }
+        });
+    }
 
     public static void syncIfDueAsync(final Context context, final boolean force, final SyncListener listener) {
         if (context == null) {
@@ -90,8 +179,8 @@ public final class BadgeSyncClient {
             return;
         }
         final Context appCtx = context.getApplicationContext() != null ? context.getApplicationContext() : context;
-        final String baseUrl = DriggyConfig.badgeApiUrl();
-        if (baseUrl.isEmpty() || !baseUrl.startsWith("https://")) {
+        final List<String> endpoints = DriggyConfig.apiBaseUrls();
+        if (endpoints.isEmpty()) {
             if (listener != null) {
                 listener.onCompleted(false, false, "Сервер значков временно недоступен — используются локальные значки");
             }
@@ -119,7 +208,7 @@ public final class BadgeSyncClient {
             public void run() {
                 SyncOutcome res = null;
                 try {
-                    res = performSnapshotSyncBlocking(appCtx, baseUrl, !force);
+                    res = performSnapshotSyncBlocking(appCtx, !force);
                 } finally {
                     IN_FLIGHT.set(false);
                 }
@@ -142,11 +231,10 @@ public final class BadgeSyncClient {
         }
     }
 
-    private static SyncOutcome performSnapshotSyncBlocking(Context appCtx, String baseUrl, boolean useEtag) {
+    private static SyncOutcome performSnapshotSyncBlocking(Context appCtx, boolean useEtag) {
         boolean ok = false;
         boolean updated = false;
         String msg = "Не удалось обновить — используются локальные значки";
-        HttpURLConnection conn = null;
         try {
             SharedPreferences prefs = DriggyConfig.prefs();
             long attemptAt = System.currentTimeMillis();
@@ -154,28 +242,27 @@ public final class BadgeSyncClient {
                 prefs.edit().putLong(KEY_LAST_ATTEMPT_MS, attemptAt).apply();
             }
 
-            String etag = (useEtag && prefs != null) ? prefs.getString(KEY_ETAG, "") : "";
-            String endpoint = baseUrl + "/v1/badges/snapshot";
-            conn = openDirectConnection(appCtx, endpoint);
-            conn.setRequestMethod("GET");
-            conn.setConnectTimeout(6000);
-            conn.setReadTimeout(8000);
-            conn.setUseCaches(false);
-            conn.setRequestProperty("Accept", "application/json");
-            if (etag != null && !etag.isEmpty() && readCachedSnapshot(appCtx) != null) {
-                conn.setRequestProperty("If-None-Match", etag);
-            }
-
-            int code = conn.getResponseCode();
+            String etag = (useEtag && prefs != null && readCachedSnapshot(appCtx) != null)
+                    ? prefs.getString(KEY_ETAG, "")
+                    : null;
+            HttpResult res = executeGetWithFailover(
+                    appCtx,
+                    "/v1/badges/snapshot",
+                    etag,
+                    null,
+                    7000,
+                    10000
+            );
+            int code = res.code;
             if (code == HttpURLConnection.HTTP_NOT_MODIFIED) {
                 ok = true;
                 msg = "Список значков актуален";
                 if (prefs != null) {
                     prefs.edit().putLong(KEY_LAST_SUCCESS_MS, attemptAt).apply();
                 }
-            } else if (code >= 200 && code < 300) {
-                String body = readStream(conn.getInputStream());
-                String newEtag = conn.getHeaderField("ETag");
+            } else if (res.is2xx()) {
+                String body = res.body;
+                String newEtag = res.etag;
                 if (body != null && body.trim().startsWith("{") && BadgeHook.isValidSnapshotJson(body)) {
                     writeCachedSnapshot(appCtx, body);
                     if (prefs != null) {
@@ -202,13 +289,6 @@ public final class BadgeSyncClient {
         } catch (Throwable t) {
             Log.w(TAG, "Не удалось синхронизировать кэш значков", t);
             msg = "Сервер временно недоступен — используются локальные значки";
-        } finally {
-            if (conn != null) {
-                try {
-                    conn.disconnect();
-                } catch (Throwable ignored) {
-                }
-            }
         }
         return new SyncOutcome(ok, updated, msg);
     }
@@ -221,7 +301,6 @@ public final class BadgeSyncClient {
     ) {
         if (context == null || callback == null) return;
         final Context appCtx = context.getApplicationContext() != null ? context.getApplicationContext() : context;
-        final String baseUrl = DriggyConfig.badgeApiUrl();
         final String cleanUid = uid == null ? "" : uid.trim();
         final String secret = adminSecret == null ? "" : adminSecret.trim();
         if (secret.isEmpty()) {
@@ -234,7 +313,7 @@ public final class BadgeSyncClient {
                     "UID должен содержать от 4 до 32 цифр");
             return;
         }
-        if (baseUrl.isEmpty() || !baseUrl.startsWith("https://")) {
+        if (DriggyConfig.apiBaseUrls().isEmpty()) {
             callback.onResult(false, 0, Collections.<String>emptyList(), Collections.<BadgeHook.BadgeDef>emptyList(),
                     "Не задан HTTPS-адрес API значков");
             return;
@@ -243,22 +322,12 @@ public final class BadgeSyncClient {
         ADMIN_EXECUTOR.execute(new Runnable() {
             @Override
             public void run() {
-                HttpURLConnection conn = null;
                 try {
-                    String endpoint = baseUrl + "/v1/admin/badges/user?uid="
-                            + URLEncoder.encode(cleanUid, "UTF-8");
-                    conn = openDirectConnection(appCtx, endpoint);
-                    conn.setRequestMethod("GET");
-                    conn.setConnectTimeout(7000);
-                    conn.setReadTimeout(10000);
-                    conn.setUseCaches(false);
-                    conn.setRequestProperty("Accept", "application/json");
-                    conn.setRequestProperty("Authorization", "Bearer " + secret);
-
-                    int code = conn.getResponseCode();
-                    String body = readStream(code >= 200 && code < 400
-                            ? conn.getInputStream() : conn.getErrorStream());
-                    if (code >= 200 && code < 300 && body != null) {
+                    String path = "/v1/admin/badges/user?uid=" + URLEncoder.encode(cleanUid, "UTF-8");
+                    HttpResult res = executeGetWithFailover(appCtx, path, null, secret, 8000, 12000);
+                    int code = res.code;
+                    String body = res.body;
+                    if (res.is2xx() && !body.isEmpty()) {
                         JSONObject root = new JSONObject(body);
                         List<String> ids = readStringArray(root.optJSONArray("badges"));
                         List<BadgeHook.BadgeDef> catalog = parseCatalogArray(root.optJSONArray("catalog"));
@@ -272,14 +341,7 @@ public final class BadgeSyncClient {
                     Log.w(TAG, "Ошибка запроса admin user badges", t);
                     callback.onResult(false, 0, Collections.<String>emptyList(),
                             Collections.<BadgeHook.BadgeDef>emptyList(),
-                            "Ошибка сети при запросе к серверу");
-                } finally {
-                    if (conn != null) {
-                        try {
-                            conn.disconnect();
-                        } catch (Throwable ignored) {
-                        }
-                    }
+                            "Нет связи с сервером — проверьте интернет и повторите");
                 }
             }
         });
@@ -292,13 +354,12 @@ public final class BadgeSyncClient {
     ) {
         if (context == null || callback == null) return;
         final Context appCtx = context.getApplicationContext() != null ? context.getApplicationContext() : context;
-        final String baseUrl = DriggyConfig.badgeApiUrl();
         final String secret = adminSecret == null ? "" : adminSecret.trim();
         if (secret.isEmpty()) {
             callback.onResult(false, 0, Collections.<AdminOwnerEntry>emptyList(), "Сначала укажите ключ администратора");
             return;
         }
-        if (baseUrl.isEmpty() || !baseUrl.startsWith("https://")) {
+        if (DriggyConfig.apiBaseUrls().isEmpty()) {
             callback.onResult(false, 0, Collections.<AdminOwnerEntry>emptyList(), "Не задан HTTPS-адрес API значков");
             return;
         }
@@ -306,21 +367,12 @@ public final class BadgeSyncClient {
         ADMIN_EXECUTOR.execute(new Runnable() {
             @Override
             public void run() {
-                HttpURLConnection conn = null;
                 try {
-                    String endpoint = baseUrl + "/v1/admin/badges/owners";
-                    conn = openDirectConnection(appCtx, endpoint);
-                    conn.setRequestMethod("GET");
-                    conn.setConnectTimeout(7000);
-                    conn.setReadTimeout(10000);
-                    conn.setUseCaches(false);
-                    conn.setRequestProperty("Accept", "application/json");
-                    conn.setRequestProperty("Authorization", "Bearer " + secret);
-
-                    int code = conn.getResponseCode();
-                    String body = readStream(code >= 200 && code < 400
-                            ? conn.getInputStream() : conn.getErrorStream());
-                    if (code >= 200 && code < 300 && body != null) {
+                    HttpResult res = executeGetWithFailover(
+                            appCtx, "/v1/admin/badges/owners", null, secret, 8000, 12000);
+                    int code = res.code;
+                    String body = res.body;
+                    if (res.is2xx() && !body.isEmpty()) {
                         JSONObject root = new JSONObject(body);
                         JSONArray arr = root.optJSONArray("owners");
                         List<AdminOwnerEntry> owners = new ArrayList<AdminOwnerEntry>();
@@ -343,14 +395,7 @@ public final class BadgeSyncClient {
                 } catch (Throwable t) {
                     Log.w(TAG, "Ошибка запроса admin owners", t);
                     callback.onResult(false, 0, Collections.<AdminOwnerEntry>emptyList(),
-                            "Ошибка сети при загрузке владельцев");
-                } finally {
-                    if (conn != null) {
-                        try {
-                            conn.disconnect();
-                        } catch (Throwable ignored) {
-                        }
-                    }
+                            "Нет связи с сервером — проверьте интернет и повторите");
                 }
             }
         });
@@ -366,7 +411,6 @@ public final class BadgeSyncClient {
     ) {
         if (context == null || callback == null) return;
         final Context appCtx = context.getApplicationContext() != null ? context.getApplicationContext() : context;
-        final String baseUrl = DriggyConfig.badgeApiUrl();
         final String cleanUid = uid == null ? "" : uid.trim();
         final String cleanBadgeId = badgeId == null ? "" : badgeId.trim();
         final String secret = adminSecret == null ? "" : adminSecret.trim();
@@ -382,7 +426,7 @@ public final class BadgeSyncClient {
             callback.onResult(false, 0, "", "Не выбран идентификатор значка");
             return;
         }
-        if (baseUrl.isEmpty() || !baseUrl.startsWith("https://")) {
+        if (DriggyConfig.apiBaseUrls().isEmpty()) {
             callback.onResult(false, 0, "", "Не задан HTTPS-адрес API значков");
             return;
         }
@@ -390,40 +434,28 @@ public final class BadgeSyncClient {
         ADMIN_EXECUTOR.execute(new Runnable() {
             @Override
             public void run() {
-                HttpURLConnection conn = null;
                 try {
-                    String endpoint = baseUrl + (grant ? "/v1/admin/badges/grant" : "/v1/admin/badges/revoke");
-                    conn = openDirectConnection(appCtx, endpoint);
-                    conn.setRequestMethod("POST");
-                    conn.setConnectTimeout(7000);
-                    conn.setReadTimeout(10000);
-                    conn.setUseCaches(false);
-                    conn.setDoOutput(true);
-                    conn.setRequestProperty("Accept", "application/json");
-                    conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-                    conn.setRequestProperty("Authorization", "Bearer " + secret);
-
+                    String path = grant ? "/v1/admin/badges/grant" : "/v1/admin/badges/revoke";
                     JSONObject payload = new JSONObject();
                     payload.put("uid", cleanUid);
                     payload.put("badge_id", cleanBadgeId);
                     byte[] rawBytes = payload.toString().getBytes(StandardCharsets.UTF_8);
-                    conn.setFixedLengthStreamingMode(rawBytes.length);
-                    try (OutputStream os = conn.getOutputStream()) {
-                        os.write(rawBytes);
-                        os.flush();
-                    }
 
-                    int code = conn.getResponseCode();
-                    String body = readStream(code >= 200 && code < 400
-                            ? conn.getInputStream() : conn.getErrorStream());
-                    if (code >= 200 && code < 300) {
+                    HttpResult res = executePostWithFailover(
+                            appCtx, path, rawBytes, secret, 8000, 14000);
+                    int code = res.code;
+                    String body = res.body;
+                    if (res.is2xx()) {
                         String action = grant ? "granted" : "revoked";
-                        if (body != null && body.trim().startsWith("{")) {
+                        if (!body.isEmpty() && body.trim().startsWith("{")) {
                             JSONObject root = new JSONObject(body);
                             action = root.optString("action", action);
                         }
-                        // Сразу обновляем локальный снимок из БД без ожидания интервала кэша.
-                        performSnapshotSyncBlocking(appCtx, baseUrl, false);
+                        // Сразу обновляем локальный снимок без блокировки успешного результата при сбое досинка.
+                        try {
+                            performSnapshotSyncBlocking(appCtx, false);
+                        } catch (Throwable ignored) {
+                        }
                         String msg = grant
                                 ? ("Значок «" + cleanBadgeId + "» выдан UID " + cleanUid)
                                 : ("Значок «" + cleanBadgeId + "» снят с UID " + cleanUid);
@@ -433,14 +465,7 @@ public final class BadgeSyncClient {
                     }
                 } catch (Throwable t) {
                     Log.w(TAG, "Ошибка изменения значка администратором", t);
-                    callback.onResult(false, 0, "", "Ошибка сети при изменении значка");
-                } finally {
-                    if (conn != null) {
-                        try {
-                            conn.disconnect();
-                        } catch (Throwable ignored) {
-                        }
-                    }
+                    callback.onResult(false, 0, "", "Нет связи с сервером — проверьте интернет и повторите");
                 }
             }
         });
@@ -569,13 +594,168 @@ public final class BadgeSyncClient {
     }
 
     /**
-     * Открывает HTTPS-соединение напрямую через активную системную сеть Android (минуя возможные
-     * прокси/обёртки внутри модифицируемого клиента) с fallback на стандартный URL.openConnection.
+     * Выполняет GET-запрос с автоматическим failover по всем резервным доменам и транспортным режимам
+     * (сначала стандартный системный сокет без EPERM на VPN/привязке сети, затем прямой/NO_PROXY).
+     */
+    static HttpResult executeGetWithFailover(
+            Context context,
+            String pathAndQuery,
+            String ifNoneMatch,
+            String bearerAuth,
+            int connectTimeoutMs,
+            int readTimeoutMs
+    ) throws Exception {
+        return executeWithFailover(context, "GET", pathAndQuery, null, ifNoneMatch, bearerAuth, connectTimeoutMs, readTimeoutMs);
+    }
+
+    /**
+     * Выполняет JSON POST-запрос с автоматическим failover по всем доступным точкам API и сокетам.
+     */
+    static HttpResult executePostWithFailover(
+            Context context,
+            String pathAndQuery,
+            byte[] payloadBytes,
+            String bearerAuth,
+            int connectTimeoutMs,
+            int readTimeoutMs
+    ) throws Exception {
+        return executeWithFailover(context, "POST", pathAndQuery, payloadBytes, null, bearerAuth, connectTimeoutMs, readTimeoutMs);
+    }
+
+    private static HttpResult executeWithFailover(
+            Context context,
+            String method,
+            String pathAndQuery,
+            byte[] payloadBytes,
+            String ifNoneMatch,
+            String bearerAuth,
+            int connectTimeoutMs,
+            int readTimeoutMs
+    ) throws Exception {
+        List<String> candidates = DriggyConfig.apiBaseUrls();
+        if (candidates.isEmpty()) {
+            throw new IllegalStateException("Список адресов API пуст");
+        }
+        String normalizedPath = pathAndQuery.startsWith("/") ? pathAndQuery : ("/" + pathAndQuery);
+        Exception lastException = null;
+        HttpResult lastServerError = null;
+
+        for (String baseUrl : candidates) {
+            String fullUrl = baseUrl + normalizedPath;
+            for (int transportMode = 0; transportMode < 3; transportMode++) {
+                HttpURLConnection conn = null;
+                try {
+                    conn = openConnectionWithMode(context, fullUrl, transportMode);
+                    conn.setRequestMethod(method);
+                    conn.setConnectTimeout(connectTimeoutMs);
+                    conn.setReadTimeout(readTimeoutMs);
+                    conn.setUseCaches(false);
+                    conn.setRequestProperty("Accept", "application/json");
+                    if (ifNoneMatch != null && !ifNoneMatch.isEmpty()) {
+                        conn.setRequestProperty("If-None-Match", ifNoneMatch);
+                    }
+                    if (bearerAuth != null && !bearerAuth.isEmpty()) {
+                        conn.setRequestProperty("Authorization", "Bearer " + bearerAuth);
+                    }
+                    if ("POST".equals(method)) {
+                        byte[] bytes = payloadBytes != null ? payloadBytes : new byte[0];
+                        conn.setDoOutput(true);
+                        conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                        conn.setFixedLengthStreamingMode(bytes.length);
+                        try (OutputStream os = conn.getOutputStream()) {
+                            os.write(bytes);
+                            os.flush();
+                        }
+                    }
+
+                    int code = conn.getResponseCode();
+                    String etag = conn.getHeaderField("ETag");
+                    String body = (code == HttpURLConnection.HTTP_NOT_MODIFIED)
+                            ? ""
+                            : readStream(code >= 200 && code < 400 ? conn.getInputStream() : conn.getErrorStream());
+                    HttpResult result = new HttpResult(code, body, etag, baseUrl);
+                    // При транзитной ошибке шлюза/блокировке прокси (403/5xx) пробуем резервный адрес.
+                    if (code == HttpURLConnection.HTTP_FORBIDDEN || code >= 500) {
+                        lastServerError = result;
+                        break;
+                    }
+                    DriggyConfig.rememberWorkingApiBaseUrl(baseUrl);
+                    return result;
+                } catch (Exception ex) {
+                    lastException = ex;
+                    Log.w(TAG, "Сбой соединения mode=" + transportMode + " host=" + baseUrl + ": " + ex.getMessage());
+                } finally {
+                    if (conn != null) {
+                        try {
+                            conn.disconnect();
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+            }
+        }
+        if (lastServerError != null) {
+            return lastServerError;
+        }
+        throw lastException != null ? lastException : new IllegalStateException("Все серверы API недоступны");
+    }
+
+    static String fetchTikTokWebHtml(String handle) {
+        if (handle == null) return null;
+        String clean = handle.trim();
+        if (!clean.matches("^[A-Za-z0-9._]{1,64}$")) {
+            return null;
+        }
+        HttpURLConnection conn = null;
+        try {
+            String targetUrl = "https://www.tiktok.com/@" + URLEncoder.encode(clean, "UTF-8");
+            conn = openDirectConnection(AppContext.get(), targetUrl);
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(4500);
+            conn.setReadTimeout(6000);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("Accept-Language", "en-US,en;q=0.9");
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 400) {
+                return null;
+            }
+            try (InputStream is = conn.getInputStream()) {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                int n;
+                int total = 0;
+                while ((n = is.read(buf)) >= 0 && total < 512 * 1024) {
+                    out.write(buf, 0, n);
+                    total += n;
+                }
+                return new String(out.toByteArray(), StandardCharsets.UTF_8);
+            }
+        } catch (Throwable ignored) {
+            return null;
+        } finally {
+            if (conn != null) {
+                try {
+                    conn.disconnect();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    /**
+     * Открывает HTTPS-соединение без принудительной привязки к ActiveNetwork на основном пути,
+     * чтобы не провоцировать {@code SocketException: EPERM} при переключении VPN.
      */
     static HttpURLConnection openDirectConnection(Context context, String rawUrl) throws Exception {
+        return openConnectionWithMode(context, rawUrl, 0);
+    }
+
+    private static HttpURLConnection openConnectionWithMode(Context context, String rawUrl, int mode) throws Exception {
         URL url = new URL(rawUrl);
         HttpURLConnection conn = null;
-        if (context != null) {
+        if (mode == 1) {
+            conn = (HttpURLConnection) url.openConnection(Proxy.NO_PROXY);
+        } else if (mode == 2 && context != null) {
             try {
                 ConnectivityManager cm =
                         (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
@@ -589,7 +769,6 @@ public final class BadgeSyncClient {
                     }
                 }
             } catch (Throwable ignored) {
-                // Fallback на обычное открытие соединения ниже.
             }
         }
         if (conn == null) {

@@ -9,6 +9,10 @@ public class Aweme {
         throw new UnsupportedOperationException("stub");
     }
 
+    public boolean getDownloadWithoutWatermark() {
+        throw new UnsupportedOperationException("stub");
+    }
+
     public int getAwemeType() {
         throw new UnsupportedOperationException("stub");
     }

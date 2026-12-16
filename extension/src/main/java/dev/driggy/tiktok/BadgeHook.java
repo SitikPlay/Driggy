@@ -17,6 +17,7 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.text.Editable;
@@ -32,7 +33,9 @@ import android.view.View;
 import android.widget.EditText;
 import android.widget.TextView;
 
+import com.ss.android.ugc.aweme.comment.model.Comment;
 import com.ss.android.ugc.aweme.profile.model.User;
+import com.ss.android.ugc.profile.platform.base.data.Describe;
 import com.ss.android.ugc.profile.platform.base.data.UserProfileInfo;
 
 import org.json.JSONArray;
@@ -40,6 +43,8 @@ import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -53,6 +58,10 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Значки рядом с никами пользователей (профили, лента, чаты, комментарии).
@@ -126,14 +135,30 @@ public final class BadgeHook {
     private static final Map<String, Bitmap> iconCache = new HashMap<String, Bitmap>();
     private static final ConcurrentHashMap<String, Object> methodCache =
             new ConcurrentHashMap<String, Object>();
+    private static final ExecutorService PROFILE_LOOKUP_EXECUTOR = Executors.newSingleThreadExecutor();
+    private static final Pattern TIKTOK_URL_HANDLE_PATTERN =
+            Pattern.compile("tiktok\\.com/@([A-Za-z0-9._]{1,64})", Pattern.CASE_INSENSITIVE);
+    private static final Pattern TIKTOK_HANDLE_CANDIDATE_PATTERN =
+            Pattern.compile("^@?([A-Za-z0-9_.]{2,32})$");
     private static final Map<String, SeenProfile> recentProfiles = Collections.synchronizedMap(
-            new LinkedHashMap<String, SeenProfile>(24, 0.75f, true) {
+            new LinkedHashMap<String, SeenProfile>(64, 0.75f, true) {
                 @Override
                 protected boolean removeEldestEntry(Map.Entry<String, SeenProfile> eldest) {
-                    return size() > 16;
+                    return size() > 64;
                 }
             }
     );
+    private static final Map<String, String> seenHandleToUid = Collections.synchronizedMap(
+            new LinkedHashMap<String, String>(256, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+                    return size() > 1024;
+                }
+            }
+    );
+    private static final ConcurrentHashMap<Class<?>, Object> protocolInfoMethodCache =
+            new ConcurrentHashMap<Class<?>, Object>();
+    private static final ThreadLocal<String> activeProtocolUid = new ThreadLocal<String>();
 
     private BadgeHook() {}
 
@@ -142,6 +167,7 @@ public final class BadgeHook {
             String remembered = DriggyConfig.lastSelfUid();
             if (!remembered.isEmpty()) {
                 cachedSelfUid = remembered;
+                DriggyConfig.ensureSelfEarlyUserEligible(remembered);
             }
         }
         if (loaded || context == null) return;
@@ -343,8 +369,50 @@ public final class BadgeHook {
     public static List<BadgeDef> badgesForUid(Context context, String uid) {
         if (context != null && (!loaded || state.list.isEmpty())) reload(context);
         if (uid == null || uid.trim().isEmpty()) return Collections.emptyList();
-        List<BadgeDef> matched = state.byUidHash.get(sha256Hex(uid.trim()));
-        return matched != null ? Collections.unmodifiableList(matched) : Collections.<BadgeDef>emptyList();
+        String cleanUid = uid.trim();
+        List<BadgeDef> matched = state.byUidHash.get(sha256Hex(cleanUid));
+
+        String selfUid = resolveSelfUidFast();
+        boolean hasSelfEarly = !selfUid.isEmpty()
+                && cleanUid.equals(selfUid)
+                && DriggyConfig.ensureSelfEarlyUserEligible(cleanUid);
+        if (!hasSelfEarly) {
+            return matched != null ? Collections.unmodifiableList(matched) : Collections.<BadgeDef>emptyList();
+        }
+
+        if (matched != null) {
+            for (BadgeDef def : matched) {
+                if ("early_user".equals(def.id)) {
+                    return Collections.unmodifiableList(matched);
+                }
+            }
+        }
+        List<BadgeDef> combined = matched != null
+                ? new ArrayList<BadgeDef>(matched)
+                : new ArrayList<BadgeDef>(1);
+        BadgeDef earlyDef = findCatalogBadgeById("early_user");
+        if (earlyDef == null) {
+            earlyDef = new BadgeDef(
+                    3,
+                    "early_user",
+                    "early_user",
+                    0xFF146C2E,
+                    "Ранний пользователь",
+                    "Один из первых участников сообщества Driggy (выдаётся всем до 1 января).",
+                    "Закрыть"
+            );
+        }
+        combined.add(earlyDef);
+        return Collections.unmodifiableList(combined);
+    }
+
+    private static BadgeDef findCatalogBadgeById(String badgeId) {
+        for (BadgeDef def : state.list) {
+            if (badgeId.equals(def.id)) {
+                return def;
+            }
+        }
+        return null;
     }
 
     public static List<BadgeDef> visibleBadgesForUid(Context context, String uid) {
@@ -464,7 +532,107 @@ public final class BadgeHook {
         String raw = profile.getNickname();
         try {
             String uid = profile.getUid();
-            recordProfile(uid, null, raw);
+            recordProfile(uid, profile.getUsername(), raw);
+            return decorateName(raw, uid);
+        } catch (Throwable ignored) {
+            return raw;
+        }
+    }
+
+    public static String getSearchUserDesc(User user) {
+        if (user == null) return null;
+        String raw = user.getSearchUserDesc();
+        try {
+            if (raw == null || raw.trim().isEmpty()) return raw;
+            String nick = stripMarkers(user.getNickname());
+            String cleanRaw = stripMarkers(raw).trim();
+            String cleanNick = nick != null ? nick.trim() : "";
+            if (!cleanNick.isEmpty() && cleanRaw.equals(cleanNick)) {
+                String uid = user.getUid();
+                recordProfile(uid, user.getUniqueId(), cleanNick);
+                return decorateName(raw, uid);
+            }
+            return raw;
+        } catch (Throwable ignored) {
+            return raw;
+        }
+    }
+
+    public static String getReplyToNickName(Comment comment) {
+        if (comment == null) return null;
+        String raw = comment.getReplyToNickName();
+        try {
+            String uid = comment.getReplyToUserId();
+            if (uid == null || uid.trim().isEmpty() || "0".equals(uid.trim())) {
+                uid = lookupUidByHandle(comment.getReplyToUserName());
+            } else {
+                recordProfile(uid, comment.getReplyToUserName(), raw);
+            }
+            return decorateName(raw, uid);
+        } catch (Throwable ignored) {
+            return raw;
+        }
+    }
+
+    public static void bindProfileProtocol(Object protocol) {
+        if (protocol == null) return;
+        try {
+            Method infoMethod = resolveProtocolInfoMethod(protocol.getClass());
+            if (infoMethod == null) {
+                activeProtocolUid.set("");
+                return;
+            }
+            Object commonInfo = infoMethod.invoke(protocol);
+            if (commonInfo == null) {
+                activeProtocolUid.set("");
+                return;
+            }
+            Method upiMethod = findCachedMethod(commonInfo.getClass(), "getUserProfileInfo");
+            Object upiObj = upiMethod != null ? upiMethod.invoke(commonInfo) : null;
+            if (upiObj instanceof UserProfileInfo) {
+                UserProfileInfo upi = (UserProfileInfo) upiObj;
+                String uid = upi.getUid();
+                String cleanUid = uid != null ? uid.trim() : "";
+                if (!cleanUid.isEmpty() && !"0".equals(cleanUid)) {
+                    recordProfile(cleanUid, upi.getUsername(), upi.getNickname());
+                    activeProtocolUid.set(cleanUid);
+                    return;
+                }
+            }
+            activeProtocolUid.set("");
+        } catch (Throwable ignored) {
+            activeProtocolUid.set("");
+        }
+    }
+
+    private static Method resolveProtocolInfoMethod(Class<?> protocolClass) {
+        Object cached = protocolInfoMethodCache.get(protocolClass);
+        if (cached == NO_METHOD_SENTINEL) return null;
+        if (cached instanceof Method) return (Method) cached;
+        for (Class<?> cur = protocolClass; cur != null && cur != Object.class; cur = cur.getSuperclass()) {
+            for (Method m : cur.getDeclaredMethods()) {
+                if (m.getParameterTypes().length == 0
+                        && "com.ss.android.ugc.profile.platform.base.data.ProfileCommonInfo".equals(
+                                m.getReturnType().getName())) {
+                    m.setAccessible(true);
+                    protocolInfoMethodCache.put(protocolClass, m);
+                    return m;
+                }
+            }
+        }
+        protocolInfoMethodCache.put(protocolClass, NO_METHOD_SENTINEL);
+        return null;
+    }
+
+    public static String getProtocolDescribeText(Describe describe) {
+        if (describe == null) return null;
+        String raw = describe.getText();
+        if (raw == null || raw.trim().isEmpty()) return raw;
+        try {
+            String uid = activeProtocolUid.get();
+            if (uid == null || uid.trim().isEmpty()) {
+                return raw;
+            }
             return decorateName(raw, uid);
         } catch (Throwable ignored) {
             return raw;
@@ -476,10 +644,13 @@ public final class BadgeHook {
         String cleanUid = uid.trim();
         if (cleanUid.isEmpty() || "0".equals(cleanUid)) return;
         String cleanNick = stripMarkers(nickname);
-        String handle = uniqueId != null ? uniqueId.trim() : "";
+        String handle = stripBidiAndAt(stripMarkers(uniqueId));
         SeenProfile prev = recentProfiles.get(cleanUid);
         if (handle.isEmpty() && prev != null && prev.handle != null) {
             handle = prev.handle;
+        }
+        if (!handle.isEmpty()) {
+            seenHandleToUid.put(handle.toLowerCase(Locale.ROOT), cleanUid);
         }
         String finalNick = cleanNick == null ? "" : cleanNick.trim();
         if (finalNick.isEmpty() && prev != null && prev.nickname != null) {
@@ -541,6 +712,11 @@ public final class BadgeHook {
             }
             cachedSelfUid = uid;
             DriggyConfig.rememberSelfUid(uid);
+            Context appCtx = AppContext.get();
+            if (appCtx != null && DriggyConfig.isEarlyUserPromoActive() && !DriggyConfig.isEarlyUserSyncedForUid(uid)) {
+                BadgeSyncClient.claimEarlyUserIfDueAsync(appCtx, uid, null);
+            }
+            recordProfile(uid, handle, nick);
             return new SeenProfile(uid, handle, nick == null ? "" : nick.trim());
         } catch (Throwable ignored) {
             return null;
@@ -562,11 +738,370 @@ public final class BadgeHook {
         return cur;
     }
 
+    public interface ProfileLookupCallback {
+        void onResult(boolean ok, SeenProfile profile, String message);
+    }
+
     public static List<SeenProfile> recentViewedProfiles() {
         synchronized (recentProfiles) {
             List<SeenProfile> list = new ArrayList<SeenProfile>(recentProfiles.values());
             Collections.reverse(list);
             return list;
+        }
+    }
+
+    public static SeenProfile findCachedProfile(String uid) {
+        if (uid == null) return null;
+        String clean = uid.trim();
+        if (clean.isEmpty()) return null;
+        SeenProfile p = recentProfiles.get(clean);
+        if (p != null) return p;
+        SeenProfile self = readCurrentAccount();
+        if (self != null && clean.equals(self.uid)) {
+            return self;
+        }
+        return null;
+    }
+
+    public static List<SeenProfile> searchCachedProfiles(String rawQuery) {
+        String clean = normalizeLookupToken(rawQuery).toLowerCase(Locale.ROOT);
+        List<SeenProfile> all = new ArrayList<SeenProfile>();
+        SeenProfile self = readCurrentAccount();
+        if (self != null) all.add(self);
+        for (SeenProfile sp : recentViewedProfiles()) {
+            if (self == null || !self.uid.equals(sp.uid)) {
+                all.add(sp);
+            }
+        }
+        if (clean.isEmpty()) return all;
+
+        List<SeenProfile> out = new ArrayList<SeenProfile>();
+        for (SeenProfile sp : all) {
+            if (sp.uid.toLowerCase(Locale.ROOT).contains(clean)
+                    || sp.handle.toLowerCase(Locale.ROOT).contains(clean)
+                    || sp.nickname.toLowerCase(Locale.ROOT).contains(clean)) {
+                out.add(sp);
+            }
+        }
+        return out;
+    }
+
+    public static void lookupProfileAsync(final String rawQuery, final ProfileLookupCallback callback) {
+        if (callback == null) return;
+        final String token = normalizeLookupToken(rawQuery);
+        if (token.isEmpty()) {
+            callback.onResult(false, null, "Введите числовой UID или @юзернейм");
+            return;
+        }
+        PROFILE_LOOKUP_EXECUTOR.execute(new Runnable() {
+            @Override
+            public void run() {
+                boolean isUid = token.matches("^\\d{4,32}$");
+                SeenProfile resolved = lookupViaProfileService(token, isUid);
+                if (resolved == null && !isUid) {
+                    resolved = lookupViaSearchUserSug(token);
+                }
+                if (resolved == null) {
+                    resolved = lookupExactInCache(token, isUid);
+                }
+                if (resolved == null && !isUid) {
+                    resolved = lookupViaWebProfile(token);
+                }
+                if (resolved != null && !resolved.uid.isEmpty()) {
+                    recordProfile(resolved.uid, resolved.handle, resolved.nickname);
+                    String label = !resolved.handle.isEmpty()
+                            ? ("@" + resolved.handle + (!resolved.nickname.isEmpty() ? (" · " + resolved.nickname) : ""))
+                            : (!resolved.nickname.isEmpty() ? resolved.nickname : ("UID " + resolved.uid));
+                    callback.onResult(true, resolved, "Найден: " + label);
+                } else {
+                    callback.onResult(
+                            false,
+                            null,
+                            isUid
+                                    ? ("Профиль UID " + token + " не найден в TikTok")
+                                    : ("Пользователь @" + token + " не найден")
+                    );
+                }
+            }
+        });
+    }
+
+    private static String normalizeLookupToken(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (s.isEmpty()) return "";
+        Matcher urlMatcher = TIKTOK_URL_HANDLE_PATTERN.matcher(s);
+        if (urlMatcher.find()) {
+            s = urlMatcher.group(1);
+        }
+        while (s.startsWith("@")) {
+            s = s.substring(1).trim();
+        }
+        int qIdx = s.indexOf('?');
+        if (qIdx >= 0) s = s.substring(0, qIdx);
+        int slashIdx = s.indexOf('/');
+        if (slashIdx >= 0) s = s.substring(0, slashIdx);
+        return s.trim();
+    }
+
+    private static SeenProfile lookupExactInCache(String token, boolean isUid) {
+        SeenProfile self = readCurrentAccount();
+        if (self != null) {
+            if (isUid ? token.equals(self.uid) : token.equalsIgnoreCase(self.handle)) {
+                return self;
+            }
+        }
+        for (SeenProfile sp : recentViewedProfiles()) {
+            if (isUid ? token.equals(sp.uid) : token.equalsIgnoreCase(sp.handle)) {
+                return sp;
+            }
+        }
+        return null;
+    }
+
+    private static SeenProfile lookupViaProfileService(String token, boolean isUid) {
+        try {
+            Class<?> smClass = Class.forName("com.ss.android.ugc.aweme.framework.services.ServiceManager");
+            Object sm = smClass.getMethod("get").invoke(null);
+            Class<?> profileIface = Class.forName("com.ss.android.ugc.aweme.profile.IProfileService");
+            Object profileSvc = smClass.getMethod("getService", Class.class).invoke(sm, profileIface);
+            if (profileSvc == null) return null;
+
+            Method userUrlMethod = null;
+            for (Method m : profileSvc.getClass().getMethods()) {
+                if ("userUrl".equals(m.getName()) && m.getParameterTypes().length == 5) {
+                    userUrlMethod = m;
+                    break;
+                }
+            }
+            if (userUrlMethod == null) return null;
+
+            String uidArg = isUid ? token : null;
+            String handleArg = isUid ? null : token;
+            String urlStr = invokeUserUrlPreferred(userUrlMethod, profileSvc, uidArg, handleArg, isUid);
+            if (urlStr == null || urlStr.isEmpty()) {
+                return null;
+            }
+
+            Method queryUserMethod = profileSvc.getClass().getMethod(
+                    "queryUser", String.class, boolean.class, String.class);
+            Object userObj = invokeQueryUserSafe(queryUserMethod, profileSvc, urlStr, isUid ? token : "");
+            if (!(userObj instanceof User)) {
+                return null;
+            }
+            User u = (User) userObj;
+            String uid = u.getUid() != null ? u.getUid().trim() : "";
+            if (uid.isEmpty() || "0".equals(uid)) return null;
+            String handle = u.getUniqueId() != null ? u.getUniqueId().trim() : (!isUid ? token : "");
+            String nick = stripMarkers(u.getNickname());
+            return new SeenProfile(uid, handle, nick == null ? "" : nick.trim());
+        } catch (Throwable t) {
+            Throwable cause = unwrapCause(t);
+            Log.w(TAG, "Ошибка поиска профиля через IProfileService: "
+                    + cause.getClass().getSimpleName() + ": " + cause.getMessage());
+            return null;
+        }
+    }
+
+    private static Throwable unwrapCause(Throwable t) {
+        if (t instanceof InvocationTargetException && ((InvocationTargetException) t).getTargetException() != null) {
+            return ((InvocationTargetException) t).getTargetException();
+        }
+        return t != null ? t : new RuntimeException("unknown");
+    }
+
+    private static String invokeUserUrlPreferred(
+            Method userUrlMethod,
+            Object profileSvc,
+            String uidArg,
+            String handleArg,
+            boolean isUid
+    ) {
+        try {
+            Class<?> sceneClass = userUrlMethod.getParameterTypes()[4];
+            if (!sceneClass.isEnum()) {
+                Object res = userUrlMethod.invoke(profileSvc, null, uidArg, handleArg, 0, null);
+                return res instanceof String ? (String) res : null;
+            }
+            Object[] constants = sceneClass.getEnumConstants();
+            if (constants == null || constants.length == 0) return null;
+            String[] preferred = isUid
+                    ? new String[]{"OTHER_OLD", "PROFILE_JSB", "UNKNOWN"}
+                    : new String[]{"PROFILE_JSB", "OTHER_OLD", "OTHER_PLATFORM", "UNKNOWN"};
+            for (String name : preferred) {
+                for (Object c : constants) {
+                    if (name.equals(String.valueOf(c))) {
+                        try {
+                            Object res = userUrlMethod.invoke(profileSvc, null, uidArg, handleArg, 0, c);
+                            if (res instanceof String && !((String) res).isEmpty()) {
+                                return (String) res;
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+            }
+            Object res = userUrlMethod.invoke(profileSvc, null, uidArg, handleArg, 0, constants[0]);
+            return res instanceof String ? (String) res : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static Object invokeQueryUserSafe(
+            Method queryUserMethod,
+            Object profileSvc,
+            String urlStr,
+            String secUidArg
+    ) throws Throwable {
+        String[] candidates = secUidArg.isEmpty()
+                ? new String[]{"", "0"}
+                : new String[]{secUidArg, ""};
+        Throwable lastErr = null;
+        for (String third : candidates) {
+            try {
+                Object res = queryUserMethod.invoke(profileSvc, urlStr, false, third);
+                if (res instanceof User) return res;
+            } catch (Throwable t) {
+                lastErr = unwrapCause(t);
+            }
+        }
+        if (lastErr != null) throw lastErr;
+        return null;
+    }
+
+    private static SeenProfile lookupViaSearchUserSug(String handle) {
+        if (handle == null || handle.isEmpty()) return null;
+        try {
+            Class<?> sugApiHolder = Class.forName(
+                    "com.ss.android.ugc.aweme.search.pages.sug.core.repo.SearchSugApi");
+            Method createMethod = null;
+            for (Method m : sugApiHolder.getDeclaredMethods()) {
+                if (m.getParameterTypes().length == 0
+                        && m.getReturnType().getName().endsWith("SearchSugApi$SugApi")) {
+                    createMethod = m;
+                    break;
+                }
+            }
+            if (createMethod == null) return null;
+            createMethod.setAccessible(true);
+            Object api = createMethod.invoke(null);
+            if (api == null) return null;
+
+            Method fetchMethod = null;
+            for (Method m : api.getClass().getMethods()) {
+                Class<?>[] pt = m.getParameterTypes();
+                if (pt.length == 8
+                        && pt[0] == long.class
+                        && pt[1] == Long.class
+                        && pt[2] == String.class
+                        && pt[3] == String.class
+                        && pt[4] == long.class
+                        && pt[5] == String.class
+                        && pt[6] == Integer.class
+                        && pt[7] == String.class) {
+                    fetchMethod = m;
+                    break;
+                }
+            }
+            if (fetchMethod == null) return null;
+
+            Object call = fetchMethod.invoke(api, 10L, null, handle, "at_user", 10L, "[]", Integer.valueOf(1), null);
+            if (call == null) return null;
+            Method execMethod = call.getClass().getMethod("execute");
+            Object ssResp = execMethod.invoke(call);
+            if (ssResp == null) return null;
+
+            Object sugResp = null;
+            for (Field f : ssResp.getClass().getFields()) {
+                Object v = f.get(ssResp);
+                if (v != null && v.getClass().getName().endsWith("SearchUserSugResponse")) {
+                    sugResp = v;
+                    break;
+                }
+            }
+            if (sugResp == null) return null;
+
+            Field sugListField = sugResp.getClass().getField("sugList");
+            Object listObj = sugListField.get(sugResp);
+            if (!(listObj instanceof List)) return null;
+
+            SeenProfile exactMatch = null;
+            SeenProfile singleCandidate = null;
+            int candidateCount = 0;
+            for (Object entity : (List<?>) listObj) {
+                if (entity == null) continue;
+                Object extra = entity.getClass().getField("sugExtraInfo").get(entity);
+                if (extra == null) continue;
+                String uid = readStringMethod(extra, "getUserId");
+                String uname = readStringMethod(extra, "getUsername");
+                String nick = stripMarkers(readStringMethod(extra, "getUserNickname"));
+                if (uid == null || uid.isEmpty() || "0".equals(uid)) continue;
+                recordProfile(uid, uname, nick);
+                SeenProfile sp = new SeenProfile(
+                        uid,
+                        uname != null ? uname : "",
+                        nick != null ? nick : ""
+                );
+                if (uname != null && uname.equalsIgnoreCase(handle)) {
+                    exactMatch = sp;
+                    break;
+                }
+                if (uname != null && uname.toLowerCase(Locale.ROOT).startsWith(handle.toLowerCase(Locale.ROOT))) {
+                    singleCandidate = sp;
+                    candidateCount++;
+                }
+            }
+            return exactMatch != null ? exactMatch : (candidateCount == 1 ? singleCandidate : null);
+        } catch (Throwable t) {
+            Throwable cause = unwrapCause(t);
+            Log.w(TAG, "Ошибка поиска профиля через SearchSugApi: "
+                    + cause.getClass().getSimpleName() + ": " + cause.getMessage());
+            return null;
+        }
+    }
+
+    private static String readStringMethod(Object target, String methodName) {
+        if (target == null) return null;
+        try {
+            Method m = findCachedMethod(target.getClass(), methodName);
+            Object v = m != null ? m.invoke(target) : null;
+            return v instanceof String ? ((String) v).trim() : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static SeenProfile lookupViaWebProfile(String handle) {
+        if (handle == null || handle.isEmpty()) return null;
+        try {
+            String html = BadgeSyncClient.fetchTikTokWebHtml(handle);
+            if (html == null || html.isEmpty()) return null;
+            int userInfoIdx = html.indexOf("\"userInfo\"");
+            if (userInfoIdx < 0) return null;
+            String slice = html.substring(userInfoIdx, Math.min(html.length(), userInfoIdx + 6000));
+            Matcher idM = Pattern.compile("\"user\"\\s*:\\s*\\{[^}]*?\"id\"\\s*:\\s*\"(\\d{4,32})\"").matcher(slice);
+            if (!idM.find()) return null;
+            String uid = idM.group(1);
+            String uniqueId = extractJsonGroup(slice, "\"uniqueId\"\\s*:\\s*\"([^\"]+)\"", handle);
+            String nickname = extractJsonGroup(slice, "\"nickname\"\\s*:\\s*\"([^\"]*)\"", "");
+            return new SeenProfile(uid, uniqueId, unescapeJson(nickname));
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static String extractJsonGroup(String text, String regex, String fallback) {
+        Matcher m = Pattern.compile(regex).matcher(text);
+        return m.find() ? m.group(1) : fallback;
+    }
+
+    private static String unescapeJson(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        try {
+            return new JSONObject("{\"v\":\"" + raw + "\"}").optString("v", raw);
+        } catch (Throwable ignored) {
+            return raw;
         }
     }
 
@@ -596,6 +1131,46 @@ public final class BadgeHook {
 
     public static String getObjectRemarkName(Object model) {
         return readNamedObject(model, "getRemarkName", false);
+    }
+
+    private static String resolveObjectUniqueHandle(Object model) {
+        String h = readStringMethod(model, "getUniqueId");
+        if (h != null && !h.isEmpty()) return h;
+        return readStringMethod(model, "getUsername");
+    }
+
+    private static String stripBidiAndAt(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder(raw.length());
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (c == '\u200E' || c == '\u200F'
+                    || (c >= '\u202A' && c <= '\u202E')
+                    || (c >= '\u2066' && c <= '\u2069')) {
+                continue;
+            }
+            sb.append(c);
+        }
+        String trimmed = sb.toString().trim();
+        while (trimmed.startsWith("@")) {
+            trimmed = trimmed.substring(1).trim();
+        }
+        return trimmed;
+    }
+
+    private static String lookupUidByHandle(String raw) {
+        String clean = stripBidiAndAt(stripMarkers(raw));
+        if (clean.isEmpty()) return null;
+        Matcher m = TIKTOK_HANDLE_CANDIDATE_PATTERN.matcher(clean);
+        if (!m.matches()) return null;
+        String key = m.group(1).toLowerCase(Locale.ROOT);
+        String uid = seenHandleToUid.get(key);
+        if (uid != null && !uid.isEmpty()) return uid;
+        SeenProfile self = readCurrentAccount();
+        if (self != null && !self.handle.isEmpty() && self.handle.equalsIgnoreCase(key)) {
+            return self.uid;
+        }
+        return null;
     }
 
     private static Method findCachedMethod(Class<?> cls, String name) {
@@ -645,8 +1220,14 @@ public final class BadgeHook {
             name = val instanceof String ? (String) val : null;
             if (name == null || name.isEmpty()) return name;
             String uid = resolveUidFromObject(model);
-            if (recordSeen && uid != null) {
-                recordProfile(uid, null, name);
+            String objHandle = ("getUsername".equals(methodName) || "getUniqueId".equals(methodName))
+                    ? name
+                    : resolveObjectUniqueHandle(model);
+            if (uid == null && objHandle != null) {
+                uid = lookupUidByHandle(objHandle);
+            }
+            if (uid != null && (recordSeen || "getUsername".equals(methodName) || "getUniqueId".equals(methodName))) {
+                recordProfile(uid, objHandle, recordSeen ? name : null);
             }
             return decorateName(name, uid);
         } catch (Throwable ignored) {
@@ -685,6 +1266,23 @@ public final class BadgeHook {
         view.setText(processText(view, text), type);
     }
 
+    public static void append(TextView view, CharSequence text) {
+        if (view == null) return;
+        view.append(processText(view, text));
+    }
+
+    public static void append(TextView view, CharSequence text, int start, int end) {
+        if (view == null) return;
+        if (text == null) {
+            view.append(null, start, end);
+            return;
+        }
+        int safeStart = Math.max(0, start);
+        int safeEnd = Math.min(text.length(), end);
+        if (safeStart >= safeEnd) return;
+        view.append(processText(view, text.subSequence(safeStart, safeEnd)));
+    }
+
     private static CharSequence processText(TextView view, CharSequence text) {
         if (view instanceof EditText) {
             installInputSanitizer(view);
@@ -697,10 +1295,9 @@ public final class BadgeHook {
         String raw = text.toString();
         if (raw.indexOf(MARKER_HEAD) < 0) return text;
 
-        Context ctx = view.getContext();
+        Context ctx = view != null ? view.getContext() : AppContext.get();
         if (ctx != null) preload(ctx);
         List<BadgeDef> catalog = state.list;
-
         try {
             SpannableStringBuilder builder = new SpannableStringBuilder(text);
             boolean modified = false;
@@ -713,17 +1310,8 @@ public final class BadgeHook {
                         // Используем непробельный Object Replacement Character (\uFFFC), чтобы StaticLayout
                         // не поглощал первый значок как замыкающий пробел при переносе строки.
                         builder.replace(i, i + 5, "\uFFFC");
-                        int spanStart = i;
-                        int spanEnd = i + 1;
-                        Drawable drawable = createBadgeDrawable(ctx, view, badge);
-                        int gapPx = Math.max(3, Math.round(drawable.getBounds().width() * 0.22f));
-                        builder.setSpan(new CenteredBadgeSpan(drawable, gapPx), spanStart, spanEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                        builder.setSpan(new ClickableSpan() {
-                            @Override
-                            public void onClick(View widget) {
-                                DriggyMd3.showBadgeDetailsDialog(widget.getContext(), badge);
-                            }
-                        }, spanStart, spanEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                        boolean adjacent = i > 0 && builder.getSpans(i - 1, i, CenteredBadgeSpan.class).length > 0;
+                        appendBadgeSpan(ctx, view, builder, i, badge, adjacent);
                         attachBadgeTapHelper(view);
                         modified = true;
                         i += 1;
@@ -740,6 +1328,32 @@ public final class BadgeHook {
         } catch (Throwable ignored) {
             return stripMarkers(raw);
         }
+    }
+
+    private static void appendBadgeSpan(
+            Context ctx,
+            TextView view,
+            SpannableStringBuilder builder,
+            int spanStart,
+            final BadgeDef badge,
+            boolean adjacentToPrevBadge
+    ) {
+        Context safeCtx = ctx != null ? ctx : AppContext.get();
+        Bitmap bitmap = loadBadgeBitmap(safeCtx, badge, 128);
+        Drawable drawable = createBadgeDrawable(safeCtx, view, badge, bitmap);
+        int spanEnd = spanStart + 1;
+        builder.setSpan(
+                new CenteredBadgeSpan(drawable, bitmap, adjacentToPrevBadge),
+                spanStart,
+                spanEnd,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+        );
+        builder.setSpan(new ClickableSpan() {
+            @Override
+            public void onClick(View widget) {
+                DriggyMd3.showBadgeDetailsDialog(widget.getContext(), badge);
+            }
+        }, spanStart, spanEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
     }
 
     private static void installInputSanitizer(final TextView editText) {
@@ -820,10 +1434,11 @@ public final class BadgeHook {
         return hits.length > 0 ? hits[0] : null;
     }
 
-    private static Drawable createBadgeDrawable(Context context, TextView tv, BadgeDef badge) {
-        int sizePx = Math.max(22, Math.round(tv.getTextSize() * 0.92f));
-        Bitmap icon = loadBadgeBitmap(context, badge, sizePx);
-        BitmapDrawable bd = new BitmapDrawable(context.getResources(), icon);
+    private static Drawable createBadgeDrawable(Context context, TextView tv, BadgeDef badge, Bitmap preloaded) {
+        int sizePx = tv != null ? Math.max(20, Math.round(tv.getTextSize() * 0.98f)) : 36;
+        Bitmap icon = preloaded != null ? preloaded : loadBadgeBitmap(context, badge, 128);
+        android.content.res.Resources res = context != null ? context.getResources() : null;
+        BitmapDrawable bd = new BitmapDrawable(res, icon);
         bd.setBounds(0, 0, sizePx, sizePx);
         return bd;
     }
@@ -1001,18 +1616,41 @@ public final class BadgeHook {
     }
 
     private static final class CenteredBadgeSpan extends ImageSpan {
-        private final int leadGapPx;
+        private final Bitmap bitmap;
+        private final boolean adjacentToPrevBadge;
+        private final Paint bitmapPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        private final RectF dstRect = new RectF();
+        private int lastComputedBoxPx;
 
-        CenteredBadgeSpan(Drawable drawable, int leadGapPx) {
+        CenteredBadgeSpan(Drawable drawable, Bitmap bitmap, boolean adjacentToPrevBadge) {
             super(drawable, ALIGN_BASELINE);
-            this.leadGapPx = leadGapPx;
+            this.bitmap = bitmap;
+            this.adjacentToPrevBadge = adjacentToPrevBadge;
+        }
+
+        private float resolveTextSize(Paint paint) {
+            if (paint != null && paint.getTextSize() > 1f) {
+                return paint.getTextSize();
+            }
+            Drawable d = getDrawable();
+            return (d != null && d.getBounds().height() > 0) ? d.getBounds().height() : 36f;
+        }
+
+        private int computeBoxPx(float textSize) {
+            return Math.max(18, Math.round(textSize * 0.98f));
+        }
+
+        private int computeLeadGapPx(float textSize) {
+            float ratio = adjacentToPrevBadge ? 0.08f : 0.18f;
+            return Math.max(adjacentToPrevBadge ? 2 : 3, Math.round(textSize * ratio));
         }
 
         @Override
         public int getSize(Paint paint, CharSequence text, int start, int end, Paint.FontMetricsInt fm) {
-            Drawable d = getDrawable();
-            if (d == null) return 0;
-            Rect bounds = d.getBounds();
+            float textSize = resolveTextSize(paint);
+            int boxPx = computeBoxPx(textSize);
+            lastComputedBoxPx = boxPx;
+            int leadGapPx = computeLeadGapPx(textSize);
             if (fm != null && paint != null) {
                 Paint.FontMetricsInt pfm = paint.getFontMetricsInt();
                 fm.ascent = pfm.ascent;
@@ -1020,21 +1658,38 @@ public final class BadgeHook {
                 fm.top = pfm.top;
                 fm.bottom = pfm.bottom;
             }
-            return bounds.width() + leadGapPx;
+            return boxPx + leadGapPx;
         }
 
         @Override
         public void draw(Canvas canvas, CharSequence text, int start, int end,
                          float x, int top, int y, int bottom, Paint paint) {
-            Drawable d = getDrawable();
-            if (d == null) return;
-            Rect bounds = d.getBounds();
-            float lineMid = (top + bottom) * 0.5f;
-            float offsetY = lineMid - bounds.height() * 0.5f;
-            canvas.save();
-            canvas.translate(x + leadGapPx, offsetY);
-            d.draw(canvas);
-            canvas.restore();
+            float textSize = resolveTextSize(paint);
+            int boxPx = lastComputedBoxPx > 0 ? lastComputedBoxPx : computeBoxPx(textSize);
+            int leadGapPx = computeLeadGapPx(textSize);
+            float centerY;
+            if (paint != null) {
+                Paint.FontMetrics pfm = paint.getFontMetrics();
+                centerY = y + (pfm.ascent + pfm.descent) * 0.50f;
+                bitmapPaint.setAlpha(paint.getAlpha());
+            } else {
+                centerY = (top + bottom) * 0.5f;
+                bitmapPaint.setAlpha(255);
+            }
+            float left = x + leadGapPx;
+            float topPx = centerY - boxPx * 0.5f;
+            if (bitmap != null && !bitmap.isRecycled()) {
+                dstRect.set(left, topPx, left + boxPx, topPx + boxPx);
+                canvas.drawBitmap(bitmap, null, dstRect, bitmapPaint);
+            } else {
+                Drawable d = getDrawable();
+                if (d == null) return;
+                d.setBounds(0, 0, boxPx, boxPx);
+                canvas.save();
+                canvas.translate(left, topPx);
+                d.draw(canvas);
+                canvas.restore();
+            }
         }
     }
 }

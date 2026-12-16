@@ -23,6 +23,10 @@ public class User {
         throw new UnsupportedOperationException("stub");
     }
 
+    public String getSearchUserDesc() {
+        throw new UnsupportedOperationException("stub");
+    }
+
     public boolean isPreventDownload() {
         throw new UnsupportedOperationException("stub");
     }

@@ -17,7 +17,7 @@ import java.util.zip.ZipFile
  */
 object DriggyPatchEngine {
 
-    const val TESTED_TIKTOK_VERSION = "47.9.3"
+    const val TESTED_TIKTOK_VERSION = "48.2.4"
     const val DRIGGY_INIT_PROVIDER = "dev.driggy.tiktok.DriggyInitProvider"
     const val DRIGGY_SETTINGS_ACTIVITY = "dev.driggy.tiktok.DriggySettingsActivity"
     const val DRIGGY_REGION_ACTIVITY = "dev.driggy.tiktok.DriggyRegionActivity"

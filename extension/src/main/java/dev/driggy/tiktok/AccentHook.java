@@ -20,6 +20,8 @@ import android.graphics.PorterDuff;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.DrawableContainer;
+import android.graphics.drawable.DrawableWrapper;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.ShapeDrawable;
@@ -112,6 +114,8 @@ public final class AccentHook {
             Collections.synchronizedMap(new WeakHashMap<Bitmap, CachedLottieBitmap>());
     private static final Map<Object, PaletteSnapshot> COMPOSE_PALETTE_CACHE =
             Collections.synchronizedMap(new WeakHashMap<Object, PaletteSnapshot>());
+    private static final ConcurrentHashMap<Class<?>, Field> SHARE_HOLDER_IMAGE_FIELDS =
+            new ConcurrentHashMap<Class<?>, Field>();
 
     private static final class CachedLottieBitmap {
         final int accent;
@@ -307,6 +311,7 @@ public final class AccentHook {
             case 0xFF4C3A:
             case 0xFF1764:
             case 0xFF5252:
+            case 0xB50030:
             // Сине-бирюзовое семейство (переключатели Tux/Compose, обводки историй, ссылки)
             case 0x20D5EC:
             case 0x25F4EE:
@@ -319,6 +324,13 @@ public final class AccentHook {
             case 0x00F1C8:
             case 0x00EDEA:
             case 0x00F1DD:
+            case 0x008192:
+            case 0x00BAD0:
+            case 0x008568:
+            case 0x008388:
+            case 0x21C1C8:
+            case 0x006674:
+            case 0x006951:
             case 0x1BC3DB:
             case 0x25BEFF:
             case 0x3298F6:
@@ -410,6 +422,123 @@ public final class AccentHook {
     public static void setBackgroundColor(View view, int color) {
         if (view == null) return;
         view.setBackgroundColor(swap(color));
+    }
+
+    public static void setBackground(View view, Drawable drawable) {
+        if (view == null) return;
+        view.setBackground(swapDrawable(drawable));
+    }
+
+    public static void setBackgroundDrawable(View view, Drawable drawable) {
+        if (view == null) return;
+        view.setBackgroundDrawable(swapDrawable(drawable));
+    }
+
+    public static void setBackgroundResource(View view, int resId) {
+        if (view == null) return;
+        view.setBackgroundResource(resId);
+        if (resId == 0 || colour() == TIKTOK_PINK) return;
+        try {
+            Drawable bg = view.getBackground();
+            Drawable updated = swapDrawable(bg);
+            if (updated != null && updated != bg) {
+                view.setBackground(updated);
+            } else if (bg != null) {
+                bg.invalidateSelf();
+                view.invalidate();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static void onShareActionBound(Object viewHolder) {
+        if (viewHolder == null) return;
+        int chosen = colour();
+        if (chosen == TIKTOK_PINK) return;
+        try {
+            ImageView iv = resolveShareHolderImageView(viewHolder);
+            if (iv == null || ShareHook.SHARE_BADGE_VIEW_TAG.equals(iv.getTag())) {
+                return;
+            }
+            Drawable d = iv.getDrawable();
+            if (!(d instanceof LayerDrawable)) {
+                return;
+            }
+            LayerDrawable ld = (LayerDrawable) d;
+            int count = ld.getNumberOfLayers();
+            if (count < 2) return;
+
+            GradientDrawable circleBg = null;
+            TuxIconDrawable tuxIcon = null;
+            for (int i = 0; i < count; i++) {
+                Drawable layer = ld.getDrawable(i);
+                if (circleBg == null && layer instanceof GradientDrawable) {
+                    circleBg = (GradientDrawable) layer;
+                } else if (tuxIcon == null && layer instanceof TuxIconDrawable) {
+                    tuxIcon = (TuxIconDrawable) layer;
+                }
+            }
+            if (tuxIcon == null) return;
+
+            DriggyMd3.Palette m3 = DriggyMd3.currentPalette(iv.getContext());
+            int targetCircleColor = DriggyMd3.blend(m3.surfaceContainerHigh, m3.primary, 0.16f);
+            if (circleBg != null) {
+                GradientDrawable mutBg = (GradientDrawable) circleBg.mutate();
+                if (Build.VERSION.SDK_INT >= 24 && mutBg.getColor() != null) {
+                    int origColor = mutBg.getColor().getDefaultColor();
+                    if ((origColor >>> 24) > 0) {
+                        targetCircleColor = DriggyMd3.blend(origColor, m3.primary, 0.16f);
+                    }
+                }
+                mutBg.setColor(targetCircleColor);
+            }
+
+            int fgTint = DriggyMd3.contrastRatio(m3.primary, targetCircleColor) >= 3.0f
+                    ? m3.primary
+                    : m3.onPrimaryContainer;
+            tuxIcon.LJFF(fgTint);
+            ld.invalidateSelf();
+            iv.invalidate();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static ImageView resolveShareHolderImageView(Object viewHolder) {
+        Class<?> cls = viewHolder.getClass();
+        Field cached = SHARE_HOLDER_IMAGE_FIELDS.get(cls);
+        if (cached == null) {
+            Field found = null;
+            try {
+                found = cls.getDeclaredField("LL");
+                if (!ImageView.class.isAssignableFrom(found.getType())) {
+                    found = null;
+                }
+            } catch (Throwable ignored) {
+            }
+            if (found == null) {
+                for (Field f : cls.getDeclaredFields()) {
+                    if (ImageView.class.isAssignableFrom(f.getType())) {
+                        found = f;
+                        break;
+                    }
+                }
+            }
+            if (found != null) {
+                try {
+                    found.setAccessible(true);
+                } catch (Throwable ignored) {
+                }
+                SHARE_HOLDER_IMAGE_FIELDS.put(cls, found);
+                cached = found;
+            }
+        }
+        if (cached == null) return null;
+        try {
+            Object val = cached.get(viewHolder);
+            return val instanceof ImageView ? (ImageView) val : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     public static void setBackgroundTintList(View view, ColorStateList tint) {
@@ -922,7 +1051,7 @@ public final class AccentHook {
     }
 
     private static Drawable recolorDrawableInternal(Drawable drawable, int depth) {
-        if (drawable == null || depth > 3) return drawable;
+        if (drawable == null || depth > 6) return drawable;
         try {
             if (drawable instanceof ColorDrawable) {
                 ColorDrawable cd = (ColorDrawable) drawable;
@@ -979,6 +1108,15 @@ public final class AccentHook {
                 }
                 return drawable;
             }
+            if (Build.VERSION.SDK_INT >= 23 && drawable instanceof DrawableWrapper) {
+                DrawableWrapper dw = (DrawableWrapper) drawable.mutate();
+                Drawable inner = dw.getDrawable();
+                Drawable updated = recolorDrawableInternal(inner, depth + 1);
+                if (updated != inner && updated != null) {
+                    dw.setDrawable(updated);
+                }
+                return dw;
+            }
             if (drawable instanceof LayerDrawable) {
                 LayerDrawable ld = (LayerDrawable) drawable.mutate();
                 int count = ld.getNumberOfLayers();
@@ -991,17 +1129,25 @@ public final class AccentHook {
                 }
                 return ld;
             }
-            if (drawable instanceof android.graphics.drawable.DrawableContainer) {
+            if (drawable instanceof DrawableContainer) {
                 Drawable mut = drawable.mutate();
                 Drawable.ConstantState cs = mut.getConstantState();
-                if (cs instanceof android.graphics.drawable.DrawableContainer.DrawableContainerState) {
-                    android.graphics.drawable.DrawableContainer.DrawableContainerState dcs =
-                            (android.graphics.drawable.DrawableContainer.DrawableContainerState) cs;
+                if (cs instanceof DrawableContainer.DrawableContainerState) {
+                    DrawableContainer.DrawableContainerState dcs =
+                            (DrawableContainer.DrawableContainerState) cs;
                     Drawable[] children = dcs.getChildren();
                     int n = dcs.getChildCount();
                     for (int i = 0; i < n && children != null && i < children.length; i++) {
-                        recolorDrawableInternal(children[i], depth + 1);
+                        Drawable child = children[i];
+                        Drawable updated = recolorDrawableInternal(child, depth + 1);
+                        if (updated != child && updated != null) {
+                            children[i] = updated;
+                        }
                     }
+                }
+                Drawable current = mut.getCurrent();
+                if (current != null && current != mut) {
+                    recolorDrawableInternal(current, depth + 1);
                 }
                 return mut;
             }

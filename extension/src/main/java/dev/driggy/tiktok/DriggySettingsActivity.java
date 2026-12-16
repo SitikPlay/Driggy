@@ -29,15 +29,19 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.animation.DecelerateInterpolator;
+import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
@@ -77,11 +81,14 @@ public final class DriggySettingsActivity extends Activity {
     private int pausedAccentColour;
     private boolean profileSyncAttempted;
     private String adminTargetUid = "";
+    private String adminSearchInputText = "";
+    private BadgeHook.SeenProfile adminTargetProfile;
     private final List<String> adminTargetBadgeIds = new ArrayList<String>();
     private boolean adminTargetLoaded;
     private String adminTargetStatus = "";
     private final List<BadgeSyncClient.AdminOwnerEntry> adminOwners =
             new ArrayList<BadgeSyncClient.AdminOwnerEntry>();
+    private String adminOwnersFilter = "";
     private boolean adminOwnersLoaded;
     private boolean adminAutoFetchStarted;
     private FrameLayout rootHost;
@@ -571,7 +578,7 @@ public final class DriggySettingsActivity extends Activity {
                 DriggyMd3.ShapeKind.SCALLOP,
                 DriggyMd3.GlyphKind.PALETTE,
                 "Кастомизация и ярлык",
-                themeSummary + " • превью, фигуры и маскировка",
+                themeSummary + " • превью, ярлык и эмодзи TikTok",
                 new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
@@ -916,6 +923,18 @@ public final class DriggySettingsActivity extends Activity {
                 }
         ));
         addGroupedSection(parent, disguiseItems);
+
+        addSectionHeader(parent, "Дополнительные возможности");
+        List<GroupItem> expItems = new ArrayList<GroupItem>();
+        expItems.add(featureItem(
+                DriggyMd3.ShapeKind.SCALLOP,
+                DriggyMd3.GlyphKind.SMILE,
+                DriggyConfig.KEY_TIKTOK_NEW_EMOJIS,
+                true,
+                "Новые эмодзи TikTok",
+                "Включает встроенные фирменные эмодзи TikTok в комментариях, чатах, историях и реакциях"
+        ));
+        addGroupedSection(parent, expItems);
     }
 
     private View buildThemePreviewTile(
@@ -1108,65 +1127,69 @@ public final class DriggySettingsActivity extends Activity {
                 "Разблокирует кнопку загрузки, даже если автор её скрыл"));
         addGroupedSection(parent, dlItems);
 
-        addSectionHeader(parent, "Бета-функции и ИИ-реклама");
+        addSectionHeader(parent, "ИИ-функции и разметка видео");
         List<GroupItem> aiItems = new ArrayList<GroupItem>();
         aiItems.add(featureItem(DriggyMd3.ShapeKind.CLOVER, DriggyMd3.GlyphKind.FEED,
                 DriggyConfig.KEY_REPORT_AD_SHARE, true,
                 "«Сообщить о рекламе» в Поделиться",
                 "Кнопка в начале меню Поделиться: вырезка клипа от/до сек для обучения фильтра рекламы"));
-        aiItems.add(featureItem(DriggyMd3.ShapeKind.SCALLOP, DriggyMd3.GlyphKind.PLAY,
+        aiItems.add(featureItem(DriggyMd3.ShapeKind.SCALLOP, DriggyMd3.GlyphKind.CHAPTERS,
                 DriggyConfig.KEY_VIDEO_CHAPTERS, true,
-                "Части видео (ИИ-главы, Бета)",
-                "Зрители видят готовые части над видео; создавать и менять части могут «Тестер» и «Разработчик»"));
+                "Разбить на части (главы видео)",
+                "Кнопка «Разбить на части» в Поделиться и кликабельные точки разделения на полосе видео"));
         addGroupedSection(parent, aiItems);
     }
 
     // ------------------- Подраздел 3: Контроль ленты
 
     private void buildFeedPage(LinearLayout parent) {
-        addSectionHeader(parent, "Умные фильтры ленты");
-        List<GroupItem> items = new ArrayList<GroupItem>();
-        items.add(featureItem(DriggyMd3.ShapeKind.CLOVER, DriggyMd3.GlyphKind.FEED,
+        addSectionHeader(parent, "Реклама и ИИ-фильтр");
+        List<GroupItem> adAndAiItems = new ArrayList<GroupItem>();
+        adAndAiItems.add(featureItem(DriggyMd3.ShapeKind.CLOVER, DriggyMd3.GlyphKind.FEED,
                 DriggyConfig.KEY_HIDE_ADS, true,
                 "Скрывать рекламу",
                 "Убирает рекламные посты, спонсорские/промо-карточки, Soft-Ad и скроллит рекламу в потоке"));
-        items.add(featureItem(DriggyMd3.ShapeKind.SOFT_HEX, DriggyMd3.GlyphKind.SHIELD,
-                DriggyConfig.KEY_AI_AUTO_AD_SKIP, true,
-                "Автопропуск рекламы (ИИ)",
-                "Нейросеть и облачный кэш находят встроенные интеграции по кадрам и автоматически перематывают их"));
-        items.add(featureItem(DriggyMd3.ShapeKind.SQUIRCLE, DriggyMd3.GlyphKind.CLIP_SHORT,
+        adAndAiItems.add(featureItem(DriggyMd3.ShapeKind.SCALLOP, DriggyMd3.GlyphKind.SHIELD,
+                DriggyConfig.KEY_HIDE_AI_CONTENT, false,
+                "Пропускать ИИ-видео (метка TikTok)",
+                "Проверяет официальную метку TikTok «Содержит контент, созданный ИИ», скрывает в ленте и перелистывает в плеере (без нейросети)"));
+        addGroupedSection(parent, adAndAiItems);
+
+        addSectionHeader(parent, "Фильтры ленты");
+        List<GroupItem> streamItems = new ArrayList<GroupItem>();
+        streamItems.add(featureItem(DriggyMd3.ShapeKind.SQUIRCLE, DriggyMd3.GlyphKind.CLIP_SHORT,
                 DriggyConfig.KEY_HIDE_SHORT_CLIPS, false,
                 "Фильтр коротких клипов (< 7 сек)",
                 "Пропускает короткие нарезки и спам-ролики короче 7 секунд"));
-        items.add(featureItem(DriggyMd3.ShapeKind.SCALLOP, DriggyMd3.GlyphKind.REPOST,
+        streamItems.add(featureItem(DriggyMd3.ShapeKind.SCALLOP, DriggyMd3.GlyphKind.REPOST,
                 DriggyConfig.KEY_HIDE_REPOSTS, false,
                 "Скрывать репосты друзей",
                 "Убирает из ленты публикации с пометкой «Репостнул»"));
-        items.add(featureItem(DriggyMd3.ShapeKind.GEM, DriggyMd3.GlyphKind.MIC,
+        streamItems.add(featureItem(DriggyMd3.ShapeKind.GEM, DriggyMd3.GlyphKind.MIC,
                 DriggyConfig.KEY_HIDE_AUTO_DUB, false,
                 "Скрывать авто-дубляж ИИ",
                 "Отсеивает видео с автоматической нейросетевой переозвучкой"));
-        items.add(featureItem(DriggyMd3.ShapeKind.SCALLOP, DriggyMd3.GlyphKind.SHIELD,
-                DriggyConfig.KEY_HIDE_AI_CONTENT, false,
-                "Скрывать ИИ-контент (AIGC)",
-                "Отсеивает ролики с пометкой «Создано ИИ» или подозрением на ИИ-генерацию"));
-        items.add(featureItem(DriggyMd3.ShapeKind.GEM, DriggyMd3.GlyphKind.LIVE,
-                DriggyConfig.KEY_HIDE_TOP_LIVE, false,
-                "Убрать кнопку LIVE",
-                "Скрывает иконку прямых эфиров LIVE в верхнем углу главного экрана"));
-        items.add(featureItem(DriggyMd3.ShapeKind.SOFT_HEX, DriggyMd3.GlyphKind.LIVE,
-                DriggyConfig.KEY_HIDE_LIVE, false,
-                "Скрывать трансляции LIVE",
-                "Убирает прямые эфиры из общего потока рекомендаций"));
-        items.add(featureItem(DriggyMd3.ShapeKind.SQUIRCLE, DriggyMd3.GlyphKind.PHOTO,
+        streamItems.add(featureItem(DriggyMd3.ShapeKind.SQUIRCLE, DriggyMd3.GlyphKind.PHOTO,
                 DriggyConfig.KEY_HIDE_PHOTOS, false,
                 "Только видео (убрать фото)",
                 "Скрывает слайд-шоу и статичные фото-посты"));
-        items.add(featureItem(DriggyMd3.ShapeKind.CLOVER, DriggyMd3.GlyphKind.SHIELD,
+        addGroupedSection(parent, streamItems);
+
+        addSectionHeader(parent, "LIVE и витрины");
+        List<GroupItem> liveAndShopItems = new ArrayList<GroupItem>();
+        liveAndShopItems.add(featureItem(DriggyMd3.ShapeKind.GEM, DriggyMd3.GlyphKind.LIVE,
+                DriggyConfig.KEY_HIDE_TOP_LIVE, false,
+                "Убрать кнопку LIVE",
+                "Скрывает иконку прямых эфиров LIVE в верхнем углу главного экрана"));
+        liveAndShopItems.add(featureItem(DriggyMd3.ShapeKind.SOFT_HEX, DriggyMd3.GlyphKind.LIVE,
+                DriggyConfig.KEY_HIDE_LIVE, false,
+                "Скрывать трансляции LIVE",
+                "Убирает прямые эфиры из общего потока рекомендаций"));
+        liveAndShopItems.add(featureItem(DriggyMd3.ShapeKind.CLOVER, DriggyMd3.GlyphKind.SHIELD,
                 DriggyConfig.KEY_HIDE_SHOP, false,
                 "Убрать витрины и товары",
                 "Скрывает коммерческие плашки и ссылки TikTok Shop"));
-        addGroupedSection(parent, items);
+        addGroupedSection(parent, liveAndShopItems);
     }
 
     // ------------------- Подраздел 4: Фокус, ссылки и UID
@@ -1260,6 +1283,22 @@ public final class DriggySettingsActivity extends Activity {
         }
 
         final BadgeHook.SeenProfile self = BadgeHook.readCurrentAccount();
+        if (self != null && DriggyConfig.isEarlyUserPromoActive() && !DriggyConfig.isEarlyUserSyncedForUid(self.uid)) {
+            BadgeSyncClient.claimEarlyUserIfDueAsync(this, self.uid, new BadgeSyncClient.SyncListener() {
+                @Override
+                public void onCompleted(boolean ok, boolean updated, String statusMessage) {
+                    if (!updated) return;
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (!isFinishing() && !isDestroyed() && currentPage == PAGE_PROFILE) {
+                                rebuildUi(false, null, 0);
+                            }
+                        }
+                    });
+                }
+            });
+        }
         addSectionHeader(parent, "Текущий аккаунт TikTok");
         LinearLayout accountCard = makeSectionCard();
 
@@ -1321,7 +1360,11 @@ public final class DriggySettingsActivity extends Activity {
             accountCard.addView(previewRow, prLp);
 
             TextView tvAuthNote = new TextView(this);
-            tvAuthNote.setText("Вход через Google (AppAuth) и стандартный вход работают автоматически.");
+            String authMsg = "Вход через Google (AppAuth) и стандартный вход работают автоматически.";
+            if (DriggyConfig.isEarlyUserPromoActive()) {
+                authMsg += "\nАкция до 1 января: значок «Ранний пользователь» выдаётся всем аккаунтам автоматически.";
+            }
+            tvAuthNote.setText(authMsg);
             tvAuthNote.setTextColor(m3.onSurfaceVariant);
             tvAuthNote.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
             tvAuthNote.setPadding(0, dp(6), 0, dp(14));
@@ -1444,7 +1487,9 @@ public final class DriggySettingsActivity extends Activity {
             LinearLayout empty = makeSectionCard();
             TextView tvEmpty = new TextView(this);
             tvEmpty.setText(self == null
-                    ? "После определения UID здесь отобразятся ваши значки с настройкой видимости и выбором главного."
+                    ? (DriggyConfig.isEarlyUserPromoActive()
+                            ? "После определения UID вы автоматически получите значок «Ранний пользователь» (акция действует до 1 января)."
+                            : "После определения UID здесь отобразятся ваши значки с настройкой видимости и выбором главного.")
                     : "У UID " + self.uid + " пока нет выданных значков.");
             tvEmpty.setTextColor(m3.onSurfaceVariant);
             tvEmpty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
@@ -1743,8 +1788,10 @@ public final class DriggySettingsActivity extends Activity {
                     DriggyConfig.setAdminSecret("");
                     adminTargetLoaded = false;
                     adminTargetBadgeIds.clear();
+                    adminTargetProfile = null;
                     adminTargetStatus = "";
                     adminOwnersLoaded = false;
+                    adminOwnersFilter = "";
                     adminOwners.clear();
                     adminAutoFetchStarted = false;
                     rebuildUi(false, null, 0);
@@ -1756,20 +1803,36 @@ public final class DriggySettingsActivity extends Activity {
         keyCard.addView(keyBtns);
         parent.addView(keyCard);
 
-        addSectionHeader(parent, "Выдача и снятие значков по UID");
+        addSectionHeader(parent, "Поиск пользователя (по ID или @юзернейму)");
         LinearLayout targetCard = makeSectionCard();
 
         TextView tvUidLbl = new TextView(this);
-        tvUidLbl.setText("Числовой UID пользователя TikTok:");
+        tvUidLbl.setText("Введите числовой UID, @юзернейм или ссылку на профиль TikTok:");
         tvUidLbl.setTextColor(m3.onSurfaceVariant);
         tvUidLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         tvUidLbl.setPadding(0, 0, 0, dp(6));
         targetCard.addView(tvUidLbl);
 
         final EditText uidInput = new EditText(this);
-        uidInput.setInputType(InputType.TYPE_CLASS_NUMBER);
-        uidInput.setHint("Например: 7703223534797898774");
-        uidInput.setText(adminTargetUid);
+        uidInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        uidInput.setSingleLine(true);
+        uidInput.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        uidInput.setHint("Например: 7703223534797898774 или @username");
+        uidInput.setOnEditorActionListener(new TextView.OnEditorActionListener() {
+            @Override
+            public boolean onEditorAction(TextView v, int actionId, KeyEvent event) {
+                if (actionId == EditorInfo.IME_ACTION_SEARCH
+                        || actionId == EditorInfo.IME_ACTION_DONE
+                        || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER
+                        && event.getAction() == KeyEvent.ACTION_DOWN)) {
+                    runAdminUserSearch(uidInput.getText().toString(), uidInput);
+                    return true;
+                }
+                return false;
+            }
+        });
+        String initialQuery = !adminSearchInputText.isEmpty() ? adminSearchInputText : adminTargetUid;
+        uidInput.setText(initialQuery);
         uidInput.setTextColor(m3.onSurface);
         uidInput.setHintTextColor(m3.onSurfaceVariant);
         uidInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
@@ -1780,18 +1843,43 @@ public final class DriggySettingsActivity extends Activity {
         inBg.setCornerRadius(dp(m3.expressive ? 16 : 12));
         inBg.setStroke(Math.max(1, dp(1)), m3.outline);
         uidInput.setBackground(inBg);
+        uidInput.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {}
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                adminSearchInputText = s != null ? s.toString().trim() : "";
+            }
+        });
         targetCard.addView(uidInput);
+
+        TextView queryBtn = DriggyMd3.makeFilledButton(this, m3, "Найти по ID / @юзернейму", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                runAdminUserSearch(uidInput.getText().toString(), uidInput);
+            }
+        });
+        LinearLayout.LayoutParams qBtnLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        qBtnLp.topMargin = dp(10);
+        targetCard.addView(queryBtn, qBtnLp);
 
         LinearLayout quickRow = new LinearLayout(this);
         quickRow.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams qRowLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        qRowLp.topMargin = dp(10);
+        qRowLp.topMargin = dp(8);
 
         TextView selfBtn = DriggyMd3.makeTonalButton(this, m3, "Мой UID", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 adminTargetUid = self.uid;
+                adminTargetProfile = self;
+                adminSearchInputText = self.uid;
                 uidInput.setText(self.uid);
                 loadAdminUserBadges(self.uid, true);
             }
@@ -1800,27 +1888,39 @@ public final class DriggySettingsActivity extends Activity {
         qb1.rightMargin = dp(8);
         quickRow.addView(selfBtn, qb1);
 
-        TextView pickBtn = DriggyMd3.makeTonalButton(this, m3, "Из недавних", new View.OnClickListener() {
+        TextView pickBtn = DriggyMd3.makeTonalButton(this, m3, "Из недавних / кэша", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                openAdminRecentUidSheet(uidInput);
+                openAdminRecentUidSheet(uidInput, "");
             }
         });
         quickRow.addView(pickBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         targetCard.addView(quickRow, qRowLp);
 
-        TextView queryBtn = DriggyMd3.makeFilledButton(this, m3, "Проверить значки на сервере", new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                String val = uidInput.getText().toString().trim();
-                adminTargetUid = val;
-                loadAdminUserBadges(val, true);
-            }
-        });
-        LinearLayout.LayoutParams qBtnLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        qBtnLp.topMargin = dp(8);
-        targetCard.addView(queryBtn, qBtnLp);
+        BadgeHook.SeenProfile knownTarget = (adminTargetProfile != null && adminTargetUid.equals(adminTargetProfile.uid))
+                ? adminTargetProfile
+                : BadgeHook.findCachedProfile(adminTargetUid);
+        if (knownTarget != null && (!knownTarget.handle.isEmpty() || !knownTarget.nickname.isEmpty())) {
+            TextView tvFoundUser = new TextView(this);
+            String handlePart = !knownTarget.handle.isEmpty() ? ("@" + knownTarget.handle) : "";
+            String nickPart = !knownTarget.nickname.isEmpty() ? knownTarget.nickname : "";
+            String joined = !handlePart.isEmpty() && !nickPart.isEmpty()
+                    ? (handlePart + " · " + nickPart)
+                    : (!handlePart.isEmpty() ? handlePart : nickPart);
+            tvFoundUser.setText("Профиль: " + joined + "  •  UID: " + knownTarget.uid);
+            tvFoundUser.setTextColor(m3.onPrimaryContainer);
+            tvFoundUser.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            tvFoundUser.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            tvFoundUser.setPadding(dp(10), dp(8), dp(10), dp(8));
+            GradientDrawable fpBg = new GradientDrawable();
+            fpBg.setColor(m3.primaryContainer);
+            fpBg.setCornerRadius(dp(m3.expressive ? 14 : 10));
+            tvFoundUser.setBackground(fpBg);
+            LinearLayout.LayoutParams fpLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            fpLp.topMargin = dp(10);
+            targetCard.addView(tvFoundUser, fpLp);
+        }
 
         TextView tvStatus = new TextView(this);
         String statusText;
@@ -1829,7 +1929,7 @@ public final class DriggySettingsActivity extends Activity {
         } else if (secret.isEmpty()) {
             statusText = "Укажите пароль выше, чтобы проверять и изменять значки.";
         } else {
-            statusText = "Нажмите «Проверить» или сразу выберите действие «Выдать» / «Снять» ниже.";
+            statusText = "Введите ID или @юзернейм и нажмите «Найти», чтобы управлять значками.";
         }
         tvStatus.setText(statusText);
         tvStatus.setTextColor(adminTargetLoaded ? m3.primary : m3.onSurfaceVariant);
@@ -1918,7 +2018,12 @@ public final class DriggySettingsActivity extends Activity {
             actionBtn.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    String uidVal = uidInput.getText().toString().trim();
+                    String typed = uidInput.getText().toString().trim();
+                    String uidVal = typed.matches("^\\d{4,32}$") ? typed : adminTargetUid;
+                    if (uidVal == null || !uidVal.matches("^\\d{4,32}$")) {
+                        runAdminUserSearch(typed, uidInput);
+                        return;
+                    }
                     adminTargetUid = uidVal;
                     mutateAdminBadge(uidVal, badge, shouldGrant);
                 }
@@ -1943,64 +2048,261 @@ public final class DriggySettingsActivity extends Activity {
         ownersCard.addView(refreshOwnersBtn);
 
         if (adminOwnersLoaded) {
-            TextView countInfo = new TextView(this);
-            countInfo.setText("Найдено записей: " + adminOwners.size() + " (нажмите на UID, чтобы управлять его значками)");
+            EditText ownersFilterInput = new EditText(this);
+            ownersFilterInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+            ownersFilterInput.setSingleLine(true);
+            ownersFilterInput.setHint("Поиск по UID, @юзернейму или значку");
+            ownersFilterInput.setText(adminOwnersFilter);
+            ownersFilterInput.setTextColor(m3.onSurface);
+            ownersFilterInput.setHintTextColor(m3.onSurfaceVariant);
+            ownersFilterInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+            ownersFilterInput.setMinimumHeight(dp(44));
+            ownersFilterInput.setPadding(dp(12), dp(8), dp(12), dp(8));
+            GradientDrawable ofBg = new GradientDrawable();
+            ofBg.setColor(m3.surfaceContainer);
+            ofBg.setCornerRadius(dp(m3.expressive ? 14 : 10));
+            ofBg.setStroke(Math.max(1, dp(1)), m3.outlineVariant);
+            ownersFilterInput.setBackground(ofBg);
+            LinearLayout.LayoutParams ofLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            ofLp.topMargin = dp(10);
+            ownersCard.addView(ownersFilterInput, ofLp);
+
+            final TextView countInfo = new TextView(this);
             countInfo.setTextColor(m3.onSurfaceVariant);
             countInfo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-            countInfo.setPadding(0, dp(10), 0, dp(6));
+            countInfo.setPadding(0, dp(8), 0, dp(6));
             ownersCard.addView(countInfo);
 
-            int showMax = Math.min(adminOwners.size(), 40);
-            for (int i = 0; i < showMax; i++) {
-                final BadgeSyncClient.AdminOwnerEntry owner = adminOwners.get(i);
-                LinearLayout oRow = new LinearLayout(this);
-                oRow.setOrientation(LinearLayout.HORIZONTAL);
-                oRow.setGravity(Gravity.CENTER_VERTICAL);
-                oRow.setMinimumHeight(dp(52));
-                oRow.setPadding(dp(12), dp(8), dp(12), dp(8));
-                GradientDrawable oBg = new GradientDrawable();
-                oBg.setColor(owner.uid.equals(adminTargetUid) ? m3.primaryContainer : m3.surfaceContainer);
-                oBg.setCornerRadius(dp(m3.expressive ? 16 : 10));
-                oRow.setBackground(oBg);
-                LinearLayout.LayoutParams oLp = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                oLp.topMargin = dp(6);
-                oRow.setLayoutParams(oLp);
+            final LinearLayout ownersListContainer = new LinearLayout(this);
+            ownersListContainer.setOrientation(LinearLayout.VERTICAL);
+            ownersCard.addView(ownersListContainer);
 
-                LinearLayout oCol = new LinearLayout(this);
-                oCol.setOrientation(LinearLayout.VERTICAL);
+            populateAdminOwnersList(ownersListContainer, countInfo, self.uid, uidInput);
+            ownersFilterInput.addTextChangedListener(new TextWatcher() {
+                @Override
+                public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
 
-                TextView tvOwnerUid = new TextView(this);
-                tvOwnerUid.setText("UID: " + owner.uid + (owner.uid.equals(self.uid) ? " (вы)" : ""));
-                tvOwnerUid.setTextColor(owner.uid.equals(adminTargetUid) ? m3.onPrimaryContainer : m3.onSurface);
-                tvOwnerUid.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-                tvOwnerUid.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-                oCol.addView(tvOwnerUid);
+                @Override
+                public void onTextChanged(CharSequence s, int start, int before, int count) {}
 
-                TextView tvOwnerBadges = new TextView(this);
-                tvOwnerBadges.setText(TextUtils.join(", ", owner.badgeIds));
-                tvOwnerBadges.setTextColor(owner.uid.equals(adminTargetUid) ? m3.onPrimaryContainer : m3.onSurfaceVariant);
-                tvOwnerBadges.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-                oCol.addView(tvOwnerBadges);
-
-                oRow.addView(oCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                TextView pickLabel = new TextView(this);
-                pickLabel.setText("Выбрать \u203A");
-                pickLabel.setTextColor(m3.primary);
-                pickLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-                oRow.addView(pickLabel);
-
-                oRow.setOnClickListener(new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        adminTargetUid = owner.uid;
-                        loadAdminUserBadges(owner.uid, true);
-                    }
-                });
-                ownersCard.addView(oRow);
-            }
+                @Override
+                public void afterTextChanged(Editable s) {
+                    adminOwnersFilter = s != null ? s.toString().trim() : "";
+                    populateAdminOwnersList(ownersListContainer, countInfo, self.uid, uidInput);
+                }
+            });
         }
         parent.addView(ownersCard);
+    }
+
+    private void populateAdminOwnersList(
+            LinearLayout listContainer,
+            TextView countInfo,
+            String selfUid,
+            final EditText searchInput
+    ) {
+        listContainer.removeAllViews();
+        String q = adminOwnersFilter == null ? "" : adminOwnersFilter.trim().toLowerCase(Locale.ROOT);
+        if (q.startsWith("@")) q = q.substring(1).trim();
+
+        List<BadgeSyncClient.AdminOwnerEntry> matched = new ArrayList<BadgeSyncClient.AdminOwnerEntry>();
+        for (int i = 0; i < adminOwners.size(); i++) {
+            BadgeSyncClient.AdminOwnerEntry owner = adminOwners.get(i);
+            BadgeHook.SeenProfile prof = BadgeHook.findCachedProfile(owner.uid);
+            if (!q.isEmpty()) {
+                boolean hit = owner.uid.toLowerCase(Locale.ROOT).contains(q);
+                if (!hit && prof != null) {
+                    hit = prof.handle.toLowerCase(Locale.ROOT).contains(q)
+                            || prof.nickname.toLowerCase(Locale.ROOT).contains(q);
+                }
+                if (!hit) {
+                    for (String bid : owner.badgeIds) {
+                        if (bid != null && bid.toLowerCase(Locale.ROOT).contains(q)) {
+                            hit = true;
+                            break;
+                        }
+                    }
+                }
+                if (!hit) continue;
+            }
+            matched.add(owner);
+        }
+
+        countInfo.setText(q.isEmpty()
+                ? ("Найдено записей: " + matched.size() + " (нажмите, чтобы открыть значки)")
+                : ("Совпадений: " + matched.size() + " из " + adminOwners.size()));
+
+        int showMax = Math.min(matched.size(), 80);
+        for (int i = 0; i < showMax; i++) {
+            final BadgeSyncClient.AdminOwnerEntry owner = matched.get(i);
+            final BadgeHook.SeenProfile known = BadgeHook.findCachedProfile(owner.uid);
+
+            LinearLayout oRow = new LinearLayout(this);
+            oRow.setOrientation(LinearLayout.HORIZONTAL);
+            oRow.setGravity(Gravity.CENTER_VERTICAL);
+            oRow.setMinimumHeight(dp(52));
+            oRow.setPadding(dp(12), dp(8), dp(12), dp(8));
+            GradientDrawable oBg = new GradientDrawable();
+            oBg.setColor(owner.uid.equals(adminTargetUid) ? m3.primaryContainer : m3.surfaceContainer);
+            oBg.setCornerRadius(dp(m3.expressive ? 16 : 10));
+            oRow.setBackground(oBg);
+            LinearLayout.LayoutParams oLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            oLp.topMargin = dp(6);
+            oRow.setLayoutParams(oLp);
+
+            LinearLayout oCol = new LinearLayout(this);
+            oCol.setOrientation(LinearLayout.VERTICAL);
+
+            String title;
+            if (known != null && !known.handle.isEmpty()) {
+                title = "@" + known.handle + " · UID " + owner.uid;
+            } else if (known != null && !known.nickname.isEmpty()) {
+                title = known.nickname + " · UID " + owner.uid;
+            } else {
+                title = "UID: " + owner.uid;
+            }
+            if (owner.uid.equals(selfUid)) title += " (вы)";
+
+            TextView tvOwnerUid = new TextView(this);
+            tvOwnerUid.setText(title);
+            tvOwnerUid.setTextColor(owner.uid.equals(adminTargetUid) ? m3.onPrimaryContainer : m3.onSurface);
+            tvOwnerUid.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+            tvOwnerUid.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            oCol.addView(tvOwnerUid);
+
+            TextView tvOwnerBadges = new TextView(this);
+            tvOwnerBadges.setText(TextUtils.join(", ", owner.badgeIds));
+            tvOwnerBadges.setTextColor(owner.uid.equals(adminTargetUid) ? m3.onPrimaryContainer : m3.onSurfaceVariant);
+            tvOwnerBadges.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            oCol.addView(tvOwnerBadges);
+
+            oRow.addView(oCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            TextView pickLabel = new TextView(this);
+            pickLabel.setText("Выбрать \u203A");
+            pickLabel.setTextColor(m3.primary);
+            pickLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            oRow.addView(pickLabel);
+
+            oRow.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    adminTargetUid = owner.uid;
+                    adminTargetProfile = known;
+                    adminSearchInputText = (known != null && !known.handle.isEmpty()) ? ("@" + known.handle) : owner.uid;
+                    if (searchInput != null) {
+                        searchInput.setText(adminSearchInputText);
+                    }
+                    loadAdminUserBadges(owner.uid, true);
+                    if (known == null || known.handle.isEmpty()) {
+                        BadgeHook.lookupProfileAsync(owner.uid, new BadgeHook.ProfileLookupCallback() {
+                            @Override
+                            public void onResult(final boolean ok, final BadgeHook.SeenProfile profile, final String message) {
+                                if (!ok || profile == null) return;
+                                runOnUiThread(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        if (isFinishing() || isDestroyed()) return;
+                                        if (owner.uid.equals(adminTargetUid)) {
+                                            adminTargetProfile = profile;
+                                            if (currentPage == PAGE_ADMIN) rebuildUi(false, null, 0);
+                                        }
+                                    }
+                                });
+                            }
+                        });
+                    }
+                }
+            });
+            listContainer.addView(oRow);
+        }
+    }
+
+    private void runAdminUserSearch(final String rawInput, final EditText targetInput) {
+        if (targetInput != null) {
+            DriggyMd3.hideSoftInput(targetInput);
+        }
+        final String clean = rawInput == null ? "" : rawInput.trim();
+        if (clean.isEmpty()) {
+            adminTargetStatus = "Введите числовой UID или @юзернейм для поиска.";
+            if (currentPage == PAGE_ADMIN) rebuildUi(false, null, 0);
+            DriggyMd3.showOverlaySnackbar(this, "Введите UID или @юзернейм", null, null);
+            return;
+        }
+        adminSearchInputText = clean;
+
+        if (clean.matches("^\\d{4,32}$")) {
+            adminTargetUid = clean;
+            adminTargetProfile = BadgeHook.findCachedProfile(clean);
+            loadAdminUserBadges(clean, true);
+            if (adminTargetProfile == null || adminTargetProfile.handle.isEmpty()) {
+                BadgeHook.lookupProfileAsync(clean, new BadgeHook.ProfileLookupCallback() {
+                    @Override
+                    public void onResult(final boolean ok, final BadgeHook.SeenProfile profile, final String message) {
+                        if (!ok || profile == null) return;
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (isFinishing() || isDestroyed()) return;
+                                if (clean.equals(adminTargetUid)) {
+                                    adminTargetProfile = profile;
+                                    if (currentPage == PAGE_ADMIN) rebuildUi(false, null, 0);
+                                }
+                            }
+                        });
+                    }
+                });
+            }
+            return;
+        }
+
+        adminTargetStatus = "Ищем профиль «" + clean + "» в TikTok...";
+        if (currentPage == PAGE_ADMIN) rebuildUi(false, null, 0);
+        DriggyMd3.showOverlaySnackbar(this, adminTargetStatus, null, null);
+        BadgeHook.lookupProfileAsync(clean, new BadgeHook.ProfileLookupCallback() {
+            @Override
+            public void onResult(final boolean ok, final BadgeHook.SeenProfile profile, final String message) {
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (isFinishing() || isDestroyed()) return;
+                        if (ok && profile != null) {
+                            adminTargetProfile = profile;
+                            adminTargetUid = profile.uid;
+                            adminSearchInputText = !profile.handle.isEmpty() ? ("@" + profile.handle) : profile.uid;
+                            if (targetInput != null) {
+                                targetInput.setText(adminSearchInputText);
+                            }
+                            loadAdminUserBadges(profile.uid, true);
+                            DriggyMd3.showOverlaySnackbar(
+                                    DriggySettingsActivity.this,
+                                    message + " (UID " + profile.uid + ")",
+                                    null, null
+                            );
+                        } else {
+                            List<BadgeHook.SeenProfile> localMatches = BadgeHook.searchCachedProfiles(clean);
+                            if (localMatches.size() == 1) {
+                                BadgeHook.SeenProfile match = localMatches.get(0);
+                                adminTargetProfile = match;
+                                adminTargetUid = match.uid;
+                                adminSearchInputText = !match.handle.isEmpty() ? ("@" + match.handle) : match.uid;
+                                if (targetInput != null) {
+                                    targetInput.setText(adminSearchInputText);
+                                }
+                                loadAdminUserBadges(match.uid, true);
+                            } else if (localMatches.size() > 1) {
+                                openAdminRecentUidSheet(targetInput, clean);
+                            } else {
+                                adminTargetStatus = message;
+                                if (currentPage == PAGE_ADMIN) rebuildUi(false, null, 0);
+                                DriggyMd3.showOverlaySnackbar(DriggySettingsActivity.this, message, null, null);
+                            }
+                        }
+                    }
+                });
+            }
+        });
     }
 
     private void loadAdminUserBadges(final String uid, final boolean showToastFeedback) {
@@ -2124,8 +2426,20 @@ public final class DriggySettingsActivity extends Activity {
                             if (currentPage == PAGE_ADMIN) {
                                 rebuildUi(false, null, 0);
                             }
+                            DriggyMd3.showOverlaySnackbar(DriggySettingsActivity.this, message, null, null);
+                        } else {
+                            DriggyMd3.showOverlaySnackbar(
+                                    DriggySettingsActivity.this,
+                                    message,
+                                    httpCode == 0 ? "Повторить" : null,
+                                    httpCode == 0 ? new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            mutateAdminBadge(uid, badge, grant);
+                                        }
+                                    } : null
+                            );
                         }
-                        DriggyMd3.showOverlaySnackbar(DriggySettingsActivity.this, message, null, null);
                     }
                 });
             }
@@ -2133,8 +2447,12 @@ public final class DriggySettingsActivity extends Activity {
     }
 
     private void openAdminSecretDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+
         final EditText input = new EditText(this);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        input.setSingleLine(true);
         input.setHint("Пароль администратора (от 6 символов)");
         input.setText(DriggyConfig.adminSecret());
         input.setTextColor(m3.onSurface);
@@ -2142,11 +2460,36 @@ public final class DriggySettingsActivity extends Activity {
         input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
         input.setMinimumHeight(dp(48));
         input.setPadding(dp(14), dp(12), dp(14), dp(12));
-        GradientDrawable inBg = new GradientDrawable();
+        final GradientDrawable inBg = new GradientDrawable();
         inBg.setColor(m3.surfaceContainer);
         inBg.setCornerRadius(dp(m3.expressive ? 16 : 12));
         inBg.setStroke(Math.max(1, dp(1)), m3.outline);
         input.setBackground(inBg);
+        box.addView(input, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        final TextView tvError = new TextView(this);
+        tvError.setTextColor(Color.parseColor("#B3261E"));
+        tvError.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        tvError.setVisibility(View.GONE);
+        LinearLayout.LayoutParams errLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        errLp.topMargin = dp(6);
+        box.addView(tvError, errLp);
+
+        input.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {}
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                tvError.setVisibility(View.GONE);
+                inBg.setStroke(Math.max(1, dp(1)), m3.outline);
+            }
+        });
 
         DriggyMd3.showM3Dialog(
                 this,
@@ -2154,13 +2497,17 @@ public final class DriggySettingsActivity extends Activity {
                 null,
                 "Пароль администратора",
                 "Переменная ADMIN_SECRET задаётся в настройках серверного API. На ПК секреты не хранятся; введённый пароль остаётся только на этом телефоне.",
-                input,
+                box,
                 "Сохранить",
                 new DriggyMd3.OnDialogClickListener() {
                     @Override
                     public boolean onClick(Dialog dialog) {
                         String raw = input.getText().toString().trim();
                         if (raw.length() < 6) {
+                            DriggyMd3.hideSoftInput(input);
+                            inBg.setStroke(Math.max(2, dp(2)), Color.parseColor("#B3261E"));
+                            tvError.setText("Пароль должен содержать минимум 6 символов");
+                            tvError.setVisibility(View.VISIBLE);
                             DriggyMd3.showOverlaySnackbar(
                                     DriggySettingsActivity.this,
                                     "Пароль должен содержать минимум 6 символов",
@@ -2168,15 +2515,18 @@ public final class DriggySettingsActivity extends Activity {
                             );
                             return false;
                         }
+                        DriggyMd3.hideSoftInput(input);
+                        DriggyMd3.hideSoftInput(dialog);
                         DriggyConfig.setAdminSecret(raw);
                         adminAutoFetchStarted = false;
+                        dialog.dismiss();
                         rebuildUi(false, null, 0);
                         DriggyMd3.showOverlaySnackbar(
                                 DriggySettingsActivity.this,
                                 "Пароль администратора сохранён на устройстве",
                                 null, null
                         );
-                        return true;
+                        return false;
                     }
                 },
                 "Отмена",
@@ -2184,71 +2534,115 @@ public final class DriggySettingsActivity extends Activity {
         );
     }
 
-    private void openAdminRecentUidSheet(final EditText targetInput) {
+    private void openAdminRecentUidSheet(final EditText targetInput, String initialQuery) {
         LinearLayout sheetBody = new LinearLayout(this);
         sheetBody.setOrientation(LinearLayout.VERTICAL);
         final Dialog[] sheetRef = new Dialog[1];
 
-        List<BadgeHook.SeenProfile> recent = BadgeHook.recentViewedProfiles();
-        BadgeHook.SeenProfile self = BadgeHook.readCurrentAccount();
-        List<BadgeHook.SeenProfile> merged = new ArrayList<BadgeHook.SeenProfile>();
-        if (self != null) merged.add(self);
-        for (BadgeHook.SeenProfile sp : recent) {
-            if (self == null || !self.uid.equals(sp.uid)) merged.add(sp);
-        }
+        EditText filterEt = new EditText(this);
+        filterEt.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        filterEt.setSingleLine(true);
+        filterEt.setHint("Поиск по UID, @юзернейму или имени");
+        filterEt.setText(initialQuery != null ? initialQuery : "");
+        filterEt.setTextColor(m3.onSurface);
+        filterEt.setHintTextColor(m3.onSurfaceVariant);
+        filterEt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        filterEt.setMinimumHeight(dp(44));
+        filterEt.setPadding(dp(12), dp(8), dp(12), dp(8));
+        GradientDrawable fBg = new GradientDrawable();
+        fBg.setColor(m3.surfaceContainer);
+        fBg.setCornerRadius(dp(m3.expressive ? 14 : 10));
+        fBg.setStroke(Math.max(1, dp(1)), m3.outlineVariant);
+        filterEt.setBackground(fBg);
+        LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        fLp.bottomMargin = dp(10);
+        sheetBody.addView(filterEt, fLp);
 
-        if (merged.isEmpty()) {
-            TextView tvEmpty = new TextView(this);
-            tvEmpty.setText("Откройте любой профиль, ленту или комментарии в TikTok, чтобы UID появились в списке.");
-            tvEmpty.setTextColor(m3.onSurfaceVariant);
-            tvEmpty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-            tvEmpty.setPadding(0, 0, 0, dp(10));
-            sheetBody.addView(tvEmpty);
-        } else {
-            int limit = Math.min(merged.size(), 10);
-            for (int i = 0; i < limit; i++) {
-                final BadgeHook.SeenProfile prof = merged.get(i);
-                LinearLayout row = new LinearLayout(this);
-                row.setOrientation(LinearLayout.VERTICAL);
-                row.setMinimumHeight(dp(52));
-                row.setPadding(dp(12), dp(10), dp(12), dp(10));
-                GradientDrawable bg = new GradientDrawable();
-                bg.setColor(m3.surfaceContainer);
-                bg.setCornerRadius(dp(m3.expressive ? 16 : 12));
-                row.setBackground(bg);
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                lp.bottomMargin = dp(8);
-                row.setLayoutParams(lp);
+        final LinearLayout listWrap = new LinearLayout(this);
+        listWrap.setOrientation(LinearLayout.VERTICAL);
+        sheetBody.addView(listWrap);
 
-                String title = !prof.handle.isEmpty()
-                        ? ("@" + prof.handle + (!prof.nickname.isEmpty() ? (" · " + prof.nickname) : ""))
-                        : (!prof.nickname.isEmpty() ? prof.nickname : "Профиль TikTok");
-                TextView tvName = new TextView(this);
-                tvName.setText(title);
-                tvName.setTextColor(m3.onSurface);
-                tvName.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-                tvName.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-                row.addView(tvName);
+        final Runnable[] renderRecent = new Runnable[1];
+        final String[] queryHolder = new String[]{initialQuery != null ? initialQuery : ""};
+        renderRecent[0] = new Runnable() {
+            @Override
+            public void run() {
+                listWrap.removeAllViews();
+                List<BadgeHook.SeenProfile> merged = BadgeHook.searchCachedProfiles(queryHolder[0]);
+                if (merged.isEmpty()) {
+                    TextView tvEmpty = new TextView(DriggySettingsActivity.this);
+                    tvEmpty.setText(queryHolder[0].trim().isEmpty()
+                            ? "Откройте любой профиль, ленту или комментарии в TikTok, чтобы UID и @юзернеймы появились в списке."
+                            : "В недавнем кэше никого не найдено.");
+                    tvEmpty.setTextColor(m3.onSurfaceVariant);
+                    tvEmpty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+                    tvEmpty.setPadding(0, 0, 0, dp(10));
+                    listWrap.addView(tvEmpty);
+                    return;
+                }
+                int limit = Math.min(merged.size(), 30);
+                for (int i = 0; i < limit; i++) {
+                    final BadgeHook.SeenProfile prof = merged.get(i);
+                    LinearLayout row = new LinearLayout(DriggySettingsActivity.this);
+                    row.setOrientation(LinearLayout.VERTICAL);
+                    row.setMinimumHeight(dp(52));
+                    row.setPadding(dp(12), dp(10), dp(12), dp(10));
+                    GradientDrawable bg = new GradientDrawable();
+                    bg.setColor(m3.surfaceContainer);
+                    bg.setCornerRadius(dp(m3.expressive ? 16 : 12));
+                    row.setBackground(bg);
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    lp.bottomMargin = dp(8);
+                    row.setLayoutParams(lp);
 
-                TextView tvUid = new TextView(this);
-                tvUid.setText("UID: " + prof.uid);
-                tvUid.setTextColor(m3.onSurfaceVariant);
-                tvUid.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-                row.addView(tvUid);
+                    String title = !prof.handle.isEmpty()
+                            ? ("@" + prof.handle + (!prof.nickname.isEmpty() ? (" · " + prof.nickname) : ""))
+                            : (!prof.nickname.isEmpty() ? prof.nickname : "Профиль TikTok");
+                    TextView tvName = new TextView(DriggySettingsActivity.this);
+                    tvName.setText(title);
+                    tvName.setTextColor(m3.onSurface);
+                    tvName.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+                    tvName.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+                    row.addView(tvName);
 
-                row.setOnClickListener(new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        adminTargetUid = prof.uid;
-                        targetInput.setText(prof.uid);
-                        if (sheetRef[0] != null) sheetRef[0].dismiss();
-                        loadAdminUserBadges(prof.uid, true);
-                    }
-                });
-                sheetBody.addView(row);
+                    TextView tvUid = new TextView(DriggySettingsActivity.this);
+                    tvUid.setText("UID: " + prof.uid);
+                    tvUid.setTextColor(m3.onSurfaceVariant);
+                    tvUid.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+                    row.addView(tvUid);
+
+                    row.setOnClickListener(new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            adminTargetUid = prof.uid;
+                            adminTargetProfile = prof;
+                            adminSearchInputText = !prof.handle.isEmpty() ? ("@" + prof.handle) : prof.uid;
+                            if (targetInput != null) targetInput.setText(adminSearchInputText);
+                            if (sheetRef[0] != null) sheetRef[0].dismiss();
+                            loadAdminUserBadges(prof.uid, true);
+                        }
+                    });
+                    listWrap.addView(row);
+                }
             }
-        }
+        };
+        renderRecent[0].run();
+
+        filterEt.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {}
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                queryHolder[0] = s != null ? s.toString().trim() : "";
+                renderRecent[0].run();
+            }
+        });
 
         TextView close = DriggyMd3.makeFilledButton(this, m3, "Закрыть", new View.OnClickListener() {
             @Override
@@ -2257,7 +2651,7 @@ public final class DriggySettingsActivity extends Activity {
             }
         });
         sheetBody.addView(close);
-        sheetRef[0] = DriggyMd3.showM3BottomSheet(this, m3, "Выбрать недавний UID", sheetBody);
+        sheetRef[0] = DriggyMd3.showM3BottomSheet(this, m3, "Поиск в недавних профилях", sheetBody);
     }
 
     // ------------------- Подраздел 6: О приложении Driggy
@@ -2268,7 +2662,7 @@ public final class DriggySettingsActivity extends Activity {
         LinearLayout verCard = makeSectionCard();
 
         TextView verTitle = new TextView(this);
-        verTitle.setText("Driggy Beta для TikTok " + tiktokVersion);
+        verTitle.setText("Driggy для TikTok " + tiktokVersion);
         verTitle.setTextColor(m3.onSurface);
         verTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
         verTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
@@ -2373,7 +2767,8 @@ public final class DriggySettingsActivity extends Activity {
         TextView aboutText = new TextView(this);
         aboutText.setText(
                 "Driggy — самостоятельный открытый проект модификации TikTok с независимым интерфейсом Material 3, "
-                        + "профилем значков и обучением фильтра рекламных вставок.\n\n"
+                        + "профилем значков и обучением фильтра рекламных вставок.\n"
+                        + "Сообщество: TikTok @driggy.dev • Telegram @driggytok\n\n"
                         + "Каталог регионов (" + RegionCatalog.ENTRIES.length + " стран, ISO 3166-1 и ITU-T E.212) "
                         + "сгенерирован независимо по открытому MIT-датасету pbakondy/mcc-mnc-list.\n\n"
                         + "Отдельные точки перехвата байткода адаптированы и переписаны по мотивам открытого проекта "
@@ -2472,6 +2867,20 @@ public final class DriggySettingsActivity extends Activity {
                 DriggyConfig.setBool(key, checked);
                 if (DriggyConfig.KEY_ALWAYS_SEEKBAR.equals(key)) {
                     PlayerHook.refreshAll();
+                } else if (DriggyConfig.KEY_HIDE_ADS.equals(key)
+                        || DriggyConfig.KEY_HIDE_AI_CONTENT.equals(key)) {
+                    PlayerHook.resetSkipGuards();
+                } else if (DriggyConfig.KEY_VIDEO_CHAPTERS.equals(key)) {
+                    VideoChaptersHelper.refreshSeekBarsUi();
+                } else if (DriggyConfig.KEY_TIKTOK_NEW_EMOJIS.equals(key)) {
+                    DriggyMd3.showOverlaySnackbar(
+                            DriggySettingsActivity.this,
+                            checked
+                                    ? "Новые эмодзи TikTok включены (перезапусти TikTok)"
+                                    : "Новые эмодзи TikTok выключены (перезапусти TikTok)",
+                            null,
+                            null
+                    );
                 }
             }
         });

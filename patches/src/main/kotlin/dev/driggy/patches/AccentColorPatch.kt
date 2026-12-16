@@ -62,6 +62,14 @@ object AccentColorPatch : BytecodePatch {
         0xFFE10543.toInt(),
         0xFFEA284E.toInt(),
         0xFFFACE15.toInt(),
+        0xFFB50030.toInt(),
+        0xFF008192.toInt(),
+        0xFF00BAD0.toInt(),
+        0xFF008568.toInt(),
+        0xFF008388.toInt(),
+        0xFF21C1C8.toInt(),
+        0xFF006674.toInt(),
+        0xFF006951.toInt(),
     )
 
     private const val RES = "Landroid/content/res/Resources;"
@@ -76,11 +84,14 @@ object AccentColorPatch : BytecodePatch {
     private const val DRAWABLE = "Landroid/graphics/drawable/Drawable;"
     private const val BITMAP = "Landroid/graphics/Bitmap;"
     private const val TEXT_VIEW = "Landroid/widget/TextView;"
+    private const val APPCOMPAT_TEXT = "Landroidx/appcompat/widget/AppCompatTextView;"
     private const val TUX_TEXT = "Lcom/bytedance/tux/input/TuxTextView;"
     private const val TUX_ICON = "Lcom/bytedance/tux/icon/TuxIconView;"
     private const val TUX_ICON_DRAWABLE = "Lcom/bytedance/tux/drawable/TuxIconDrawable;"
     private const val TUX_BADGE = "Lcom/bytedance/tux/badge/TuxAlertBadgeLayout;"
     private const val IMAGE_VIEW = "Landroid/widget/ImageView;"
+    private const val APPCOMPAT_IMAGE = "Landroidx/appcompat/widget/AppCompatImageView;"
+    private const val DRAWABLE_COMPAT = "Landroidx/core/graphics/drawable/DrawableCompat;"
     private const val COMPOUND_BTN = "Landroid/widget/CompoundButton;"
     private const val SWITCH_WIDGET = "Landroid/widget/Switch;"
     private const val VIEW = "Landroid/view/View;"
@@ -99,6 +110,8 @@ object AccentColorPatch : BytecodePatch {
         PatchHelpers.CallRedirect(GRADIENT, "setColors", listOf("[I"), "V", HOOK, "setColors", listOf(GRADIENT, "[I")),
         PatchHelpers.CallRedirect(DRAWABLE, "setTint", listOf("I"), "V", HOOK, "setTint", listOf(DRAWABLE, "I")),
         PatchHelpers.CallRedirect(DRAWABLE, "setTintList", listOf(CSL), "V", HOOK, "setTintList", listOf(DRAWABLE, CSL)),
+        PatchHelpers.CallRedirect(DRAWABLE_COMPAT, "setTint", listOf(DRAWABLE, "I"), "V", HOOK, "setTint", listOf(DRAWABLE, "I"), isStatic = true),
+        PatchHelpers.CallRedirect(DRAWABLE_COMPAT, "setTintList", listOf(DRAWABLE, CSL), "V", HOOK, "setTintList", listOf(DRAWABLE, CSL), isStatic = true),
         PatchHelpers.CallRedirect(TEXT_VIEW, "setTextColor", listOf("I"), "V", HOOK, "setTextColor", listOf(TEXT_VIEW, "I")),
         PatchHelpers.CallRedirect(TEXT_VIEW, "setTextColor", listOf(CSL), "V", HOOK, "setTextColor", listOf(TEXT_VIEW, CSL)),
         PatchHelpers.CallRedirect(TEXT_VIEW, "setHintTextColor", listOf("I"), "V", HOOK, "setHintTextColor", listOf(TEXT_VIEW, "I")),
@@ -118,6 +131,18 @@ object AccentColorPatch : BytecodePatch {
         PatchHelpers.CallRedirect(IMAGE_VIEW, "setColorFilter", listOf("I", PORTER_MODE), "V", HOOK, "setColorFilter", listOf(IMAGE_VIEW, "I", PORTER_MODE)),
         PatchHelpers.CallRedirect(IMAGE_VIEW, "setImageTintList", listOf(CSL), "V", HOOK, "setImageTintList", listOf(IMAGE_VIEW, CSL)),
         PatchHelpers.CallRedirect(VIEW, "setBackgroundColor", listOf("I"), "V", HOOK, "setBackgroundColor", listOf(VIEW, "I")),
+        PatchHelpers.CallRedirect(VIEW, "setBackground", listOf(DRAWABLE), "V", HOOK, "setBackground", listOf(VIEW, DRAWABLE)),
+        PatchHelpers.CallRedirect(VIEW, "setBackgroundDrawable", listOf(DRAWABLE), "V", HOOK, "setBackgroundDrawable", listOf(VIEW, DRAWABLE)),
+        PatchHelpers.CallRedirect(VIEW, "setBackgroundResource", listOf("I"), "V", HOOK, "setBackgroundResource", listOf(VIEW, "I")),
+        PatchHelpers.CallRedirect(TEXT_VIEW, "setBackground", listOf(DRAWABLE), "V", HOOK, "setBackground", listOf(VIEW, DRAWABLE)),
+        PatchHelpers.CallRedirect(TEXT_VIEW, "setBackgroundResource", listOf("I"), "V", HOOK, "setBackgroundResource", listOf(VIEW, "I")),
+        PatchHelpers.CallRedirect(APPCOMPAT_TEXT, "setBackgroundDrawable", listOf(DRAWABLE), "V", HOOK, "setBackgroundDrawable", listOf(VIEW, DRAWABLE)),
+        PatchHelpers.CallRedirect(APPCOMPAT_TEXT, "setBackgroundResource", listOf("I"), "V", HOOK, "setBackgroundResource", listOf(VIEW, "I")),
+        PatchHelpers.CallRedirect(TUX_TEXT, "setBackground", listOf(DRAWABLE), "V", HOOK, "setBackground", listOf(VIEW, DRAWABLE)),
+        PatchHelpers.CallRedirect(TUX_TEXT, "setBackgroundResource", listOf("I"), "V", HOOK, "setBackgroundResource", listOf(VIEW, "I")),
+        PatchHelpers.CallRedirect(IMAGE_VIEW, "setBackground", listOf(DRAWABLE), "V", HOOK, "setBackground", listOf(VIEW, DRAWABLE)),
+        PatchHelpers.CallRedirect(IMAGE_VIEW, "setBackgroundDrawable", listOf(DRAWABLE), "V", HOOK, "setBackgroundDrawable", listOf(VIEW, DRAWABLE)),
+        PatchHelpers.CallRedirect(APPCOMPAT_IMAGE, "setBackgroundDrawable", listOf(DRAWABLE), "V", HOOK, "setBackgroundDrawable", listOf(VIEW, DRAWABLE)),
         PatchHelpers.CallRedirect(VIEW, "setBackgroundTintList", listOf(CSL), "V", HOOK, "setBackgroundTintList", listOf(VIEW, CSL)),
         PatchHelpers.CallRedirect(COMPOUND_BTN, "setButtonTintList", listOf(CSL), "V", HOOK, "setButtonTintList", listOf(COMPOUND_BTN, CSL)),
         PatchHelpers.CallRedirect(SWITCH_WIDGET, "setTrackTintList", listOf(CSL), "V", HOOK, "setTrackTintList", listOf(SWITCH_WIDGET, CSL)),
@@ -142,9 +167,9 @@ object AccentColorPatch : BytecodePatch {
     )
 
     private val targetOwners = setOf(
-        PAINT, TEXT_PAINT, GRADIENT, DRAWABLE, TEXT_VIEW, TUX_TEXT, TUX_ICON, TUX_ICON_DRAWABLE,
-        TUX_BADGE, IMAGE_VIEW, COMPOUND_BTN, SWITCH_WIDGET, VIEW, WINDOW, CSL, CTX, CTX_COMPAT,
-        RES, TYPED_ARRAY,
+        PAINT, TEXT_PAINT, GRADIENT, DRAWABLE, DRAWABLE_COMPAT, TEXT_VIEW, APPCOMPAT_TEXT,
+        TUX_TEXT, TUX_ICON, TUX_ICON_DRAWABLE, TUX_BADGE, IMAGE_VIEW, APPCOMPAT_IMAGE,
+        COMPOUND_BTN, SWITCH_WIDGET, VIEW, WINDOW, CSL, CTX, CTX_COMPAT, RES, TYPED_ARRAY,
     )
 
     private val accentConstRef = ImmutableMethodReference(HOOK, "accent", emptyList(), "I")
@@ -180,6 +205,7 @@ object AccentColorPatch : BytecodePatch {
         val discoveredComposePaletteClasses = ConcurrentHashMap.newKeySet<String>()
         val discoveredComposePaletteBuilders = ConcurrentHashMap.newKeySet<String>()
         val discoveredLottieImageLayers = ConcurrentHashMap.newKeySet<String>()
+        val discoveredTuxButtons = ConcurrentHashMap.newKeySet<String>()
 
         // Проход 1: перехватываем константы и прямые вызовы UI + собираем отпечатки обфусцированных узлов.
         context.forEachDex(parallelism = 4) { entry ->
@@ -201,6 +227,7 @@ object AccentColorPatch : BytecodePatch {
                     paletteClasses = discoveredComposePaletteClasses,
                     paletteBuilders = discoveredComposePaletteBuilders,
                     lottieLayers = discoveredLottieImageLayers,
+                    tuxButtons = discoveredTuxButtons,
                     runtimeProps = context.runtimeProps,
                 )
 
@@ -285,7 +312,8 @@ object AccentColorPatch : BytecodePatch {
         val targetsPresent = discoveredAttrResolvers.isNotEmpty() ||
             discoveredComposeColorKt.isNotEmpty() ||
             discoveredComposePaletteClasses.isNotEmpty() ||
-            discoveredLottieImageLayers.isNotEmpty()
+            discoveredLottieImageLayers.isNotEmpty() ||
+            discoveredTuxButtons.isNotEmpty()
 
         if (targetsPresent) {
             val secondPassMarkers = (
@@ -293,7 +321,8 @@ object AccentColorPatch : BytecodePatch {
                     discoveredComposeColorKt +
                     discoveredComposePaletteClasses +
                     discoveredComposePaletteBuilders +
-                    discoveredLottieImageLayers
+                    discoveredLottieImageLayers +
+                    discoveredTuxButtons
                 ).map { it.removePrefix("L") }.distinct()
 
             val composeRedirectRules = if (discoveredComposeColorMethods.isNotEmpty()) {
@@ -301,11 +330,17 @@ object AccentColorPatch : BytecodePatch {
             } else {
                 emptyList()
             }
+            val tuxButtonRules = buildTuxButtonRules(discoveredTuxButtons)
 
             context.forEachDex(quickByteMarkers = secondPassMarkers, parallelism = 4) { entry ->
                 var localDyn = 0
                 val composeMask = if (composeRedirectRules.isNotEmpty()) {
                     PatchHelpers.buildTargetMethodMask(entry.dexFile(), composeRedirectRules)
+                } else {
+                    null
+                }
+                val tuxBtnMask = if (tuxButtonRules.isNotEmpty()) {
+                    PatchHelpers.buildTargetMethodMask(entry.dexFile(), tuxButtonRules)
                 } else {
                     null
                 }
@@ -352,7 +387,33 @@ object AccentColorPatch : BytecodePatch {
                         }
                     }
 
-                    // 4) Compose ColorKt (LX/01NZ): статические методы, возвращающие J кроме строителя палитры
+                    // 4) Вызовы setBackground / setBackgroundDrawable / setBackgroundResource на обфусцированном TuxButton
+                    if (tuxBtnMask != null) {
+                        for (m in cls.methods) {
+                            val impl = m.implementation ?: continue
+                            if (!FastDexMethodScanner.mightContainInvokeTarget(impl, tuxBtnMask)) continue
+                            val btnHits = mutableListOf<Pair<Int, PatchHelpers.CallRedirect>>()
+                            var idx = 0
+                            for (insn in impl.instructions) {
+                                val r = PatchHelpers.matchCallRule(insn, tuxButtonRules, discoveredTuxButtons)
+                                if (r != null) btnHits.add(idx to r)
+                                idx++
+                            }
+                            if (btnHits.isNotEmpty()) {
+                                val mutable = MutableMethodImplementation(impl)
+                                var changed = false
+                                for ((hitIdx, rule) in btnHits) {
+                                    if (PatchHelpers.rewriteCallInstruction(mutable, hitIdx, rule)) {
+                                        localDyn++
+                                        changed = true
+                                    }
+                                }
+                                if (changed) entry.replaceMethod(cls, m, mutable)
+                            }
+                        }
+                    }
+
+                    // 5) Compose ColorKt (LX/01NZ): статические методы, возвращающие J кроме строителя палитры
                     if (composeMask != null && cls.type !in discoveredComposePaletteBuilders) {
                         for (m in cls.methods) {
                             val impl = m.implementation ?: continue
@@ -416,8 +477,12 @@ object AccentColorPatch : BytecodePatch {
         paletteClasses: MutableSet<String>,
         paletteBuilders: MutableSet<String>,
         lottieLayers: MutableSet<String>,
+        tuxButtons: MutableSet<String>,
         runtimeProps: MutableMap<String, String>,
     ) {
+        if (cls.superclass == TUX_TEXT && cls.methods.any { it.name.startsWith("setDefaultTintColorRes") }) {
+            tuxButtons.add(cls.type)
+        }
         // TuxIconDrawable вызывает статический резолвер (ILandroid/content/Context;)Ljava/lang/Integer;
         // и имеет обфусцированные поля Drawable/Integer, имена которых меняются между версиями TikTok.
         if (cls.type == TUX_ICON_DRAWABLE) {
@@ -463,6 +528,16 @@ object AccentColorPatch : BytecodePatch {
         methods: Set<Triple<String, String, List<String>>>,
     ): List<PatchHelpers.CallRedirect> = methods.map { (owner, name, params) ->
         PatchHelpers.CallRedirect(owner, name, params, "J", HOOK, "swapComposeColor", listOf("J"), isStatic = true)
+    }
+
+    private fun buildTuxButtonRules(
+        tuxButtons: Set<String>,
+    ): List<PatchHelpers.CallRedirect> = tuxButtons.flatMap { owner ->
+        listOf(
+            PatchHelpers.CallRedirect(owner, "setBackground", listOf(DRAWABLE), "V", HOOK, "setBackground", listOf(VIEW, DRAWABLE)),
+            PatchHelpers.CallRedirect(owner, "setBackgroundDrawable", listOf(DRAWABLE), "V", HOOK, "setBackgroundDrawable", listOf(VIEW, DRAWABLE)),
+            PatchHelpers.CallRedirect(owner, "setBackgroundResource", listOf("I"), "V", HOOK, "setBackgroundResource", listOf(VIEW, "I")),
+        )
     }
 
     private fun inspectTuxIconDrawable(

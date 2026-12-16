@@ -109,15 +109,15 @@ class SplitApkMergerTest {
     fun `version comparison handles newer and tested versions`() {
         assertEquals(
             DriggyPatchEngine.VersionSupport.OFFICIALLY_TESTED,
-            DriggyPatchEngine.classifyVersion("47.9.3"),
+            DriggyPatchEngine.classifyVersion("48.2.4"),
         )
         assertEquals(
             DriggyPatchEngine.VersionSupport.NEWER_UNTESTED,
-            DriggyPatchEngine.classifyVersion("48.1.4"),
+            DriggyPatchEngine.classifyVersion("49.0.0"),
         )
         assertEquals(
             DriggyPatchEngine.VersionSupport.OLDER_UNTESTED,
-            DriggyPatchEngine.classifyVersion("46.9.42"),
+            DriggyPatchEngine.classifyVersion("47.9.3"),
         )
     }
 

@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { constantTimeEqual, handleRequest, sha256Hex } from '../src/worker.mjs';
+import {
+  EARLY_USER_PROMO_DEADLINE_MS,
+  constantTimeEqual,
+  handleRequest,
+  sha256Hex,
+} from '../src/worker.mjs';
 
 function createFakeSql(initialBadges, initialOwners) {
   const badges = [...initialBadges];
@@ -29,8 +34,21 @@ function createFakeSql(initialBadges, initialOwners) {
       const id = values[0];
       return badges.filter((b) => b.id === id).map((b) => ({ id: b.id }));
     }
+    if (query.startsWith('INSERT INTO badges')) {
+      if (!badges.some((b) => b.id === 'early_user')) {
+        badges.push({
+          id: 'early_user',
+          name: 'Ранний пользователь',
+          description: 'Один из первых участников сообщества Driggy (выдаётся всем до 1 января).',
+          icon: 'early_user',
+          sort_order: 4,
+        });
+      }
+      return [];
+    }
     if (query.startsWith('INSERT INTO user_badges')) {
-      const [uid, badgeId] = values;
+      const uid = values[0];
+      const badgeId = values.length > 1 ? values[1] : 'early_user';
       if (!owners.some((o) => o.uid === uid && o.badge_id === badgeId)) {
         owners.push({ uid, badge_id: badgeId });
       }
@@ -149,4 +167,35 @@ test('admin grant/revoke require strong bearer secret and mutate catalog', async
   assert.equal(revokeRes.status, 200);
   assert.equal(constantTimeEqual('abc', 'abc'), true);
   assert.equal(constantTimeEqual('abc', 'abd'), false);
+});
+
+test('early-user endpoint grants before Jan 1 and stops on Jan 1', async () => {
+  const sql = createFakeSql(seedBadges, []);
+  const before = await handleRequest(
+    new Request('https://worker.example/v1/badges/early-user', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ uid: '1234567890' }),
+    }),
+    { __NOW_MS: EARLY_USER_PROMO_DEADLINE_MS - 10_000 },
+    sql,
+  );
+  assert.equal(before.status, 200);
+  const beforeJson = await before.json();
+  assert.equal(beforeJson.granted, true);
+  assert.equal(beforeJson.active, true);
+
+  const after = await handleRequest(
+    new Request('https://worker.example/v1/badges/early-user', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ uid: '2234567890' }),
+    }),
+    { __NOW_MS: EARLY_USER_PROMO_DEADLINE_MS },
+    sql,
+  );
+  assert.equal(after.status, 200);
+  const afterJson = await after.json();
+  assert.equal(afterJson.granted, false);
+  assert.equal(afterJson.active, false);
 });

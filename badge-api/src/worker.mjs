@@ -15,6 +15,8 @@
 const VALID_PREFIX_RE = /^[0-9a-f]{4,5}$/;
 const VALID_UID_RE = /^[0-9]{4,32}$/;
 const VALID_BADGE_ID_RE = /^[a-z0-9_]{2,40}$/;
+// 2027-01-01T00:00:00+03:00 (2026-12-31T21:00:00.000Z)
+export const EARLY_USER_PROMO_DEADLINE_MS = Date.UTC(2026, 11, 31, 21, 0, 0);
 
 export async function sha256Hex(text) {
   const bytes = new TextEncoder().encode(text);
@@ -250,6 +252,56 @@ async function handleAdminRevoke(request, env, sql) {
   return jsonResponse({ ok: true, action: 'revoked', badge_id: badgeId }, 200);
 }
 
+async function handleClaimEarlyUser(request, env, sql) {
+  let payload;
+  try {
+    payload = await request.json();
+  } catch {
+    return jsonResponse({ error: 'Некорректный JSON' }, 400);
+  }
+
+  const uid = String(payload?.uid ?? '').trim();
+  if (!VALID_UID_RE.test(uid)) {
+    return jsonResponse({ error: 'Некорректный числовой TikTok UID (ожидается 4..32 цифры).' }, 400);
+  }
+
+  const nowMs = typeof env?.__NOW_MS === 'number' ? env.__NOW_MS : Date.now();
+  if (nowMs >= EARLY_USER_PROMO_DEADLINE_MS) {
+    return jsonResponse(
+      {
+        ok: true,
+        active: false,
+        granted: false,
+        badge_id: 'early_user',
+        deadline_iso: '2027-01-01T00:00:00+03:00',
+        message: 'Раздача значка «Ранний пользователь» завершилась 1 января.',
+      },
+      200,
+    );
+  }
+
+  await sql`
+    INSERT INTO badges (id, name, description, icon, sort_order)
+    VALUES ('early_user', 'Ранний пользователь', 'Один из первых участников сообщества Driggy (выдаётся всем до 1 января).', 'early_user', 4)
+    ON CONFLICT (id) DO NOTHING
+  `;
+  await sql`
+    INSERT INTO user_badges (uid, badge_id)
+    VALUES (${uid}, 'early_user')
+    ON CONFLICT (uid, badge_id) DO NOTHING
+  `;
+  return jsonResponse(
+    {
+      ok: true,
+      active: true,
+      granted: true,
+      badge_id: 'early_user',
+      deadline_iso: '2027-01-01T00:00:00+03:00',
+    },
+    200,
+  );
+}
+
 async function createNeonSql(env) {
   const dbUrl = env && typeof env.DATABASE_URL === 'string' ? env.DATABASE_URL.trim() : '';
   if (!dbUrl) {
@@ -276,6 +328,10 @@ export async function handleRequest(request, env, customSql = null) {
 
   if (request.method === 'GET' && url.pathname === '/v1/badges/prefix') {
     return await handlePublicPrefix(request, url, sql);
+  }
+
+  if (request.method === 'POST' && url.pathname === '/v1/badges/early-user') {
+    return await handleClaimEarlyUser(request, env, sql);
   }
 
   if (request.method === 'POST' && url.pathname === '/v1/admin/badges/grant') {

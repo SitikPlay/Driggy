@@ -28,17 +28,11 @@ import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashMap;
-import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -53,23 +47,14 @@ public final class PlayerHook {
     private static final ConcurrentHashMap<Class<?>, Method> SETTER_BY_CLASS =
             new ConcurrentHashMap<Class<?>, Method>();
 
-    private static final Map<String, List<AdAiClient.AdSegment>> AI_SEGMENTS_CACHE =
-            Collections.synchronizedMap(new LinkedHashMap<String, List<AdAiClient.AdSegment>>(64, 0.75f, true) {
-                @Override
-                protected boolean removeEldestEntry(Map.Entry<String, List<AdAiClient.AdSegment>> eldest) {
-                    return size() > 64;
-                }
-            });
-    private static final Set<String> AI_IN_FLIGHT = Collections.synchronizedSet(new HashSet<String>());
-    private static final ExecutorService AI_ANALYZE_EXECUTOR = Executors.newSingleThreadExecutor();
     private static final AtomicLong ACTIVE_PLAYBACK_GEN = new AtomicLong(0L);
-    private static final ConcurrentHashMap<String, Long> LAST_ACTION_MS_BY_AID =
-            new ConcurrentHashMap<String, Long>();
 
     private static volatile String activeAid = "";
     private static volatile long activeDurationMs = 0L;
     private static volatile WeakReference<Object> activeCellRef = new WeakReference<Object>(null);
     private static volatile String lastSkippedFullAid = "";
+    private static volatile String lastFailedSkipAid = "";
+    private static volatile String lastCheckedProgressAid = "";
 
     private PlayerHook() {}
 
@@ -85,6 +70,7 @@ public final class PlayerHook {
         synchronized (VIEW_ORIGINAL_MODES) {
             VIEW_ORIGINAL_MODES.put(controller, requestedMode);
         }
+        VideoChaptersHelper.onSeekBarBound(controller);
         int effectiveMode = DriggyConfig.alwaysSeekbar() ? MODE_ALWAYS_SHOWN : requestedMode;
         applyModeReflective(controller, effectiveMode);
     }
@@ -152,12 +138,19 @@ public final class PlayerHook {
         }
     }
 
-    // ------------------- Автопропуск рекламы (обычный + ИИ)
+    // ------------------- Автопропуск рекламы и роликов с меткой ИИ TikTok
+
+    static void resetSkipGuards() {
+        lastSkippedFullAid = "";
+        lastFailedSkipAid = "";
+        lastCheckedProgressAid = "";
+    }
 
     /**
      * Вызывается из {@code VideoViewCell.onRenderFirstFrame}:
-     * сразу перелистывает спонсорский ролик при включённом {@code hide_ads}
-     * и запускает фоновую проверку / ИИ-анализ встроенной рекламы по кадрам.
+     * перелистывает рекламные посты (если включено {@code hide_ads}) или ролики с официальной
+     * меткой TikTok «Содержит контент, созданный ИИ» (если включено {@code hide_ai_content}),
+     * без отправки видео в нейросеть.
      */
     public static void onVideoFirstFrame(final Object cell) {
         if (cell == null) return;
@@ -173,82 +166,11 @@ public final class PlayerHook {
             activeCellRef = new WeakReference<Object>(cell);
             final long gen = ACTIVE_PLAYBACK_GEN.incrementAndGet();
 
-            if (DriggyConfig.hideAds() && FeedHook.isAdOrSponsored(aweme)) {
-                if (!aid.equals(lastSkippedFullAid)) {
-                    lastSkippedFullAid = aid;
-                    skipToNextVideo(cell, "Рекламный ролик пропущен", null);
-                }
+            if (tryAutoSkipIfEnabled(cell, aweme, aid)) {
                 return;
             }
 
             VideoChaptersHelper.onCellBound(cell, aweme, aid, durationMs, gen);
-
-            if (!DriggyConfig.aiAutoAdSkip()) {
-                return;
-            }
-
-            List<AdAiClient.AdSegment> cached = AI_SEGMENTS_CACHE.get(aid);
-            if (cached != null) {
-                evaluateSegmentsForCell(cell, aid, 0L, durationMs, cached);
-                return;
-            }
-
-            if (!AI_IN_FLIGHT.add(aid)) {
-                return;
-            }
-
-            final String authorUid = ShareHook.extractAuthorUid(aweme);
-            String rawDesc = "";
-            try {
-                rawDesc = aweme.getDesc();
-            } catch (Throwable ignored) {
-            }
-            final String caption = rawDesc != null ? rawDesc : "";
-            final List<String> videoUrls = ShareHook.collectVideoUrls(aweme);
-
-            AI_ANALYZE_EXECUTOR.execute(new Runnable() {
-                @Override
-                public void run() {
-                    try {
-                        List<AdAiClient.AdSegment> segs = AdAiClient.fetchSegmentsSync(aid);
-                        if (segs.isEmpty()
-                                && gen == ACTIVE_PLAYBACK_GEN.get()
-                                && aid.equals(activeAid)
-                                && durationMs >= 6_000L
-                                && durationMs <= 300_000L
-                                && !videoUrls.isEmpty()) {
-                            List<AdAiClient.FrameSample> frames = extractFramesForAi(
-                                    videoUrls, durationMs, gen);
-                            if (!frames.isEmpty() && gen == ACTIVE_PLAYBACK_GEN.get()) {
-                                segs = AdAiClient.autoAnalyzeFramesSync(
-                                        aid, authorUid, durationMs, caption, frames);
-                            }
-                        }
-                        AI_SEGMENTS_CACHE.put(aid, segs != null
-                                ? segs
-                                : Collections.<AdAiClient.AdSegment>emptyList());
-
-                        if (segs != null && !segs.isEmpty() && aid.equals(activeAid)) {
-                            final Object curCell = activeCellRef.get();
-                            final List<AdAiClient.AdSegment> hitList = segs;
-                            if (curCell != null) {
-                                new Handler(Looper.getMainLooper()).post(new Runnable() {
-                                    @Override
-                                    public void run() {
-                                        if (!aid.equals(activeAid)) return;
-                                        long posMs = Math.max(0L, queryPlayerPositionMs(curCell));
-                                        evaluateSegmentsForCell(curCell, aid, posMs, durationMs, hitList);
-                                    }
-                                });
-                            }
-                        }
-                    } catch (Throwable t) {
-                        Log.w(TAG_PLAYER, "Ошибка фоновой проверки рекламы ИИ", t);
-                    } finally {
-                        AI_IN_FLIGHT.remove(aid);
-                    }
-                }
-            });
         } catch (Throwable t) {
             Log.w(TAG_PLAYER, "Ошибка в onVideoFirstFrame", t);
         }
@@ -256,72 +178,48 @@ public final class PlayerHook {
 
     /**
      * Вызывается из {@code VideoViewCell.onPlayProgressChange(String, long, long)}:
-     * автоматически перематывает рекламный отрезок или пролистывает полностью рекламное видео.
+     * обновляет прогресс глав видео и подстраховывает автопропуск предзагруженных роликов.
      */
     public static void onVideoProgress(Object cell, String aid, long currentMs, long durationMs) {
         if (cell == null || aid == null || aid.isEmpty()) {
             return;
         }
         VideoChaptersHelper.onProgress(cell, aid, currentMs);
-        if (!DriggyConfig.aiAutoAdSkip()) {
+        if (!DriggyConfig.hideAds() && !DriggyConfig.hideAiContent()) {
             return;
         }
+        if (aid.equals(lastCheckedProgressAid)
+                || aid.equals(lastSkippedFullAid)
+                || aid.equals(lastFailedSkipAid)) {
+            return;
+        }
+        lastCheckedProgressAid = aid;
         try {
-            List<AdAiClient.AdSegment> segs = AI_SEGMENTS_CACHE.get(aid);
-            if (segs == null || segs.isEmpty()) return;
-            long effectiveDur = durationMs > 0L ? durationMs : activeDurationMs;
-            if (effectiveDur <= 0L) return;
-            evaluateSegmentsForCell(cell, aid, currentMs, effectiveDur, segs);
+            Aweme aweme = extractAwemeFromCell(cell);
+            if (aweme != null) {
+                tryAutoSkipIfEnabled(cell, aweme, aid);
+            }
         } catch (Throwable ignored) {
         }
     }
 
-    private static void evaluateSegmentsForCell(
-            Object cell,
-            String aid,
-            long curMs,
-            long durMs,
-            List<AdAiClient.AdSegment> segments
-    ) {
-        if (segments == null || segments.isEmpty() || durMs <= 0L) return;
-        long now = SystemClock.uptimeMillis();
-        Long lastAct = LAST_ACTION_MS_BY_AID.get(aid);
-        if (lastAct != null && (now - lastAct.longValue()) < 2600L) {
-            return;
+    private static boolean tryAutoSkipIfEnabled(Object cell, Aweme aweme, String aid) {
+        if (cell == null || aweme == null || aid == null || aid.isEmpty()) {
+            return false;
         }
-
-        for (AdAiClient.AdSegment seg : segments) {
-            if (seg == null) continue;
-            boolean fullVideo = "full".equals(seg.adType)
-                    || (seg.startMs <= 1500L && seg.endMs >= durMs - 1500L);
-            if (fullVideo) {
-                LAST_ACTION_MS_BY_AID.put(aid, now);
-                String brandHint = (seg.brand != null && !seg.brand.isEmpty())
-                        ? (" (" + seg.brand + ")") : "";
-                skipToNextVideo(cell, "ИИ пропустил рекламный ролик" + brandHint, aid);
-                return;
-            }
-            if (curMs >= Math.max(0L, seg.startMs - 200L) && curMs < seg.endMs - 300L) {
-                LAST_ACTION_MS_BY_AID.put(aid, now);
-                long targetMs = Math.min(durMs - 350L, seg.endMs + 250L);
-                if (targetMs >= durMs - 600L) {
-                    String brandHint = (seg.brand != null && !seg.brand.isEmpty())
-                            ? (" (" + seg.brand + ")") : "";
-                    skipToNextVideo(cell, "ИИ пропустил концовку с рекламой" + brandHint, aid);
-                } else {
-                    float pct = Math.max(0f, Math.min(99.2f, (targetMs * 100f) / durMs));
-                    seekPercent(cell, pct);
-                    String brandHint = (seg.brand != null && !seg.brand.isEmpty())
-                            ? (" • " + seg.brand) : "";
-                    DriggyMd3.showOverlaySnackbar(
-                            AppContext.get(),
-                            "ИИ перемотал рекламу" + brandHint,
-                            null, null
-                    );
-                }
-                return;
-            }
+        boolean byAd = DriggyConfig.hideAds() && FeedHook.isAdOrSponsored(aweme);
+        boolean byAi = !byAd && DriggyConfig.hideAiContent() && FeedHook.isAiGeneratedContent(aweme);
+        if (!byAd && !byAi) {
+            return false;
         }
+        if (aid.equals(lastSkippedFullAid) || aid.equals(lastFailedSkipAid)) {
+            return false;
+        }
+        String label = byAd
+                ? "Рекламный ролик пропущен"
+                : "ИИ-контент (метка TikTok) пропущен";
+        skipToNextVideo(cell, aid, label, byAd, byAi);
+        return true;
     }
 
     static long currentPlaybackGen() {
@@ -418,7 +316,7 @@ public final class PlayerHook {
 
     static long queryPlayerPositionMs(Object cell) {
         try {
-            Object playerAbility = readFieldHierarchy(cell, "T");
+            Object playerAbility = resolveCellAbility(cell, "T", "IPlayerComponentAbility");
             if (playerAbility == null) return -1L;
             Object val = playerAbility.getClass().getMethod("getCurrentPosition").invoke(playerAbility);
             return val instanceof Number ? ((Number) val).longValue() : -1L;
@@ -427,17 +325,22 @@ public final class PlayerHook {
         }
     }
 
+    static Object currentActiveCell() {
+        return activeCellRef.get();
+    }
+
     static void seekPercent(final Object cell, final float percent) {
         new Handler(Looper.getMainLooper()).post(new Runnable() {
             @Override
             public void run() {
                 try {
-                    Object playerAbility = readFieldHierarchy(cell, "T");
+                    Object targetCell = cell != null ? cell : activeCellRef.get();
+                    Object playerAbility = resolveCellAbility(targetCell, "T", "IPlayerComponentAbility");
                     if (playerAbility == null) return;
-                    try {
-                        playerAbility.getClass().getMethod("a42", float.class).invoke(playerAbility, percent);
+                    Method seekAbility = resolvePlayerSeekMethod(playerAbility);
+                    if (seekAbility != null) {
+                        seekAbility.invoke(playerAbility, percent);
                         return;
-                    } catch (NoSuchMethodException ignored) {
                     }
                     Object pm = playerAbility.getClass().getMethod("getPlayerManager").invoke(playerAbility);
                     if (pm != null) {
@@ -450,28 +353,178 @@ public final class PlayerHook {
         });
     }
 
-    private static void skipToNextVideo(final Object cell, final String snackbarText, final String guardAid) {
+    private static void skipToNextVideo(
+            final Object cell,
+            final String guardAid,
+            final String snackbarText,
+            final boolean requireAdsToggle,
+            final boolean requireAiToggle
+    ) {
+        if (cell == null || guardAid == null || guardAid.isEmpty()) return;
         new Handler(Looper.getMainLooper()).post(new Runnable() {
             @Override
             public void run() {
-                if (guardAid != null && !guardAid.equals(activeAid)) return;
+                if (requireAdsToggle && !DriggyConfig.hideAds()) return;
+                if (requireAiToggle && !DriggyConfig.hideAiContent()) return;
                 try {
-                    Object vpAbility = readFieldHierarchy(cell, "L");
-                    if (vpAbility == null) return;
-                    Object curObj = vpAbility.getClass().getMethod("mV0").invoke(vpAbility);
+                    Aweme currentCellAweme = extractAwemeFromCell(cell);
+                    String currentCellAid = ShareHook.extractAid(currentCellAweme);
+                    if (currentCellAid == null || !guardAid.equals(currentCellAid)) {
+                        return;
+                    }
+
+                    Object vpAbility = resolveCellAbility(cell, "L", "IViewPagerComponentAbility");
+                    if (vpAbility == null) {
+                        lastFailedSkipAid = guardAid;
+                        return;
+                    }
+                    String visibleAid = resolveCurrentPagerAid(vpAbility);
+                    if (visibleAid != null && !visibleAid.isEmpty() && !guardAid.equals(visibleAid)) {
+                        return;
+                    }
+
+                    Method getIndexMethod = resolveVpCurrentIndexMethod(vpAbility);
+                    Method setIndexMethod = resolveVpMoveMethod(vpAbility);
+                    if (getIndexMethod == null || setIndexMethod == null) {
+                        lastFailedSkipAid = guardAid;
+                        return;
+                    }
+
+                    Object curObj = getIndexMethod.invoke(vpAbility);
                     int curIdx = curObj instanceof Number ? ((Number) curObj).intValue() : -1;
-                    if (curIdx >= 0) {
-                        vpAbility.getClass().getMethod("Ck1", int.class, boolean.class)
-                                .invoke(vpAbility, curIdx + 1, true);
-                        if (snackbarText != null && !snackbarText.isEmpty()) {
-                            DriggyMd3.showOverlaySnackbar(AppContext.get(), snackbarText, null, null);
-                        }
+                    if (curIdx < 0) {
+                        lastFailedSkipAid = guardAid;
+                        return;
+                    }
+
+                    int targetIdx = curIdx + 1;
+                    Object moved = setIndexMethod.getParameterTypes().length == 1
+                            ? setIndexMethod.invoke(vpAbility, targetIdx)
+                            : setIndexMethod.invoke(vpAbility, targetIdx, Boolean.TRUE);
+                    if (moved instanceof Boolean && !((Boolean) moved).booleanValue()) {
+                        lastFailedSkipAid = guardAid;
+                        return;
+                    }
+
+                    Object afterObj = getIndexMethod.invoke(vpAbility);
+                    int afterIdx = afterObj instanceof Number ? ((Number) afterObj).intValue() : -1;
+                    if (afterIdx >= 0 && afterIdx <= curIdx) {
+                        lastFailedSkipAid = guardAid;
+                        return;
+                    }
+
+                    lastSkippedFullAid = guardAid;
+                    if (snackbarText != null && !snackbarText.isEmpty()) {
+                        DriggyMd3.showOverlaySnackbar(AppContext.get(), snackbarText, null, null);
                     }
                 } catch (Throwable t) {
-                    Log.w(TAG_PLAYER, "Не удалось перелистнуть рекламное видео", t);
+                    Log.w(TAG_PLAYER, "Не удалось перелистнуть видео", t);
                 }
             }
         });
+    }
+
+    private static String resolveCurrentPagerAid(Object vpAbility) {
+        Class<?> cls = vpAbility.getClass();
+        for (String name : new String[]{"LLLJ", "LIZLLL"}) {
+            try {
+                Method m = cls.getMethod(name);
+                Object val = m.invoke(vpAbility);
+                if (val instanceof Aweme) {
+                    String aid = ShareHook.extractAid((Aweme) val);
+                    if (aid != null && !aid.isEmpty()) {
+                        return aid;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
+    }
+
+    private static Object resolveCellAbility(Object cell, String primaryField, String ifaceSuffix) {
+        if (cell == null) return null;
+        Object direct = readFieldHierarchy(cell, primaryField);
+        if (direct != null) return direct;
+        for (Class<?> cls = cell.getClass(); cls != null && cls != Object.class; cls = cls.getSuperclass()) {
+            for (Field f : cls.getDeclaredFields()) {
+                if (f.getType().getName().endsWith(ifaceSuffix)) {
+                    try {
+                        f.setAccessible(true);
+                        return f.get(cell);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private static Class<?> findInterfaceBySuffix(Class<?> cls, String suffix) {
+        for (Class<?> c = cls; c != null && c != Object.class; c = c.getSuperclass()) {
+            for (Class<?> itf : c.getInterfaces()) {
+                if (itf.getName().endsWith(suffix)) {
+                    return itf;
+                }
+            }
+        }
+        return cls;
+    }
+
+    private static Method resolvePlayerSeekMethod(Object playerAbility) {
+        Class<?> cls = playerAbility.getClass();
+        for (String name : new String[]{"x32", "a42"}) {
+            try {
+                return cls.getMethod(name, float.class);
+            } catch (NoSuchMethodException ignored) {
+            }
+        }
+        Class<?> itf = findInterfaceBySuffix(cls, "IPlayerComponentAbility");
+        for (Method m : itf.getMethods()) {
+            if (m.getReturnType() == void.class
+                    && m.getParameterTypes().length == 1
+                    && m.getParameterTypes()[0] == float.class) {
+                return m;
+            }
+        }
+        return null;
+    }
+
+    private static Method resolveVpCurrentIndexMethod(Object vpAbility) {
+        Class<?> cls = vpAbility.getClass();
+        for (String name : new String[]{"LJIILL", "NU0", "mV0"}) {
+            try {
+                Method m = cls.getMethod(name);
+                if (m.getReturnType() == int.class) return m;
+            } catch (NoSuchMethodException ignored) {
+            }
+        }
+        return null;
+    }
+
+    private static Method resolveVpMoveMethod(Object vpAbility) {
+        Class<?> cls = vpAbility.getClass();
+        for (String name : new String[]{"Sj1", "Ck1"}) {
+            try {
+                return cls.getMethod(name, int.class, boolean.class);
+            } catch (NoSuchMethodException ignored) {
+            }
+        }
+        try {
+            return cls.getMethod("Ku", int.class);
+        } catch (NoSuchMethodException ignored) {
+        }
+        Class<?> itf = findInterfaceBySuffix(cls, "IViewPagerComponentAbility");
+        for (Method m : itf.getMethods()) {
+            Class<?>[] pts = m.getParameterTypes();
+            if (m.getReturnType() == boolean.class
+                    && pts.length == 2
+                    && pts[0] == int.class
+                    && pts[1] == boolean.class) {
+                return m;
+            }
+        }
+        return null;
     }
 
     static Object readFieldHierarchy(Object target, String fieldName) {

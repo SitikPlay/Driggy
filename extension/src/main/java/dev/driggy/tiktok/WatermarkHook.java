@@ -30,6 +30,10 @@ public final class WatermarkHook {
         if (targetCanvas == null || stampBitmap == null || stampBitmap.isRecycled()) {
             return true;
         }
+        Boolean override = DownloadHook.getActiveNoWatermarkOverride();
+        if (override != null) {
+            return override.booleanValue();
+        }
         return DriggyConfig.noWatermark();
     }
 }

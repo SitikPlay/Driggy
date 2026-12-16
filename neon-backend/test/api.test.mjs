@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { DEFAULT_GEMINI_MODELS, defaultCallGemini, handleRequest, sha256Hex } from "../src/handler.ts";
+import {
+  DEFAULT_GEMINI_MODELS,
+  EARLY_USER_PROMO_DEADLINE_MS,
+  defaultCallGemini,
+  handleRequest,
+  sha256Hex,
+} from "../src/handler.ts";
 
 function makeMemoryDeps(opts = {}) {
   const badges = [
@@ -57,6 +63,36 @@ function makeMemoryDeps(opts = {}) {
       }
       if (q.includes("FROM user_badges ub")) {
         return { rows: owners.map((o) => ({ uid: o.uid, badge_id: o.badge_id, granted_at: "2026-12-14T18:00:00Z" })) };
+      }
+      if (q.startsWith("INSERT INTO badges")) {
+        if (!badges.some((b) => b.id === "early_user")) {
+          badges.push({
+            id: "early_user",
+            name: "Ранний пользователь",
+            description: "Один из первых участников сообщества Driggy (выдаётся всем до 1 января).",
+            icon: "early_user",
+            sort_order: 4,
+          });
+        }
+        return { rows: [] };
+      }
+      if (q.startsWith("INSERT INTO user_badges")) {
+        const uid = String(params[0] || "").trim();
+        const badgeId = params.length > 1 ? String(params[1] || "").trim() : "early_user";
+        if (uid && badgeId && !owners.some((o) => o.uid === uid && o.badge_id === badgeId)) {
+          owners.push({ uid, badge_id: badgeId });
+        }
+        return { rows: [] };
+      }
+      if (q.startsWith("DELETE FROM user_badges")) {
+        const uid = String(params[0] || "").trim();
+        const badgeId = String(params[1] || "").trim();
+        for (let i = owners.length - 1; i >= 0; i--) {
+          if (owners[i].uid === uid && owners[i].badge_id === badgeId) {
+            owners.splice(i, 1);
+          }
+        }
+        return { rows: [] };
       }
       if (q.startsWith("INSERT INTO ad_samples")) {
         const id = adSamples.length + 1;
@@ -447,4 +483,64 @@ test("voice transcribe returns clean Russian search query from audio via Gemini"
   const json = await res.json();
   assert.equal(json.ok, true);
   assert.equal(json.query, "Смешные котики под музыку");
+});
+
+test("early-user promo claims badge before Jan 1 and stops new claims on/after Jan 1", async () => {
+  const { deps } = makeMemoryDeps();
+  deps.nowMs = () => EARLY_USER_PROMO_DEADLINE_MS - 60_000;
+
+  const beforeRes = await handleRequest(
+    new Request("https://fn.example/v1/badges/early-user", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ uid: "888777666555" }),
+    }),
+    deps,
+  );
+  assert.equal(beforeRes.status, 200);
+  const beforeJson = await beforeRes.json();
+  assert.equal(beforeJson.ok, true);
+  assert.equal(beforeJson.active, true);
+  assert.equal(beforeJson.granted, true);
+  assert.equal(beforeJson.badge_id, "early_user");
+
+  // Запись сохранилась в user_badges и видна через публичный snapshot
+  const snapRes = await handleRequest(new Request("https://fn.example/v1/badges/snapshot"), deps);
+  const snapJson = await snapRes.json();
+  assert.deepEqual(snapJson.owners[sha256Hex("888777666555")], ["early_user"]);
+
+  // Начиная с 1 января новые заявки не выдают значок, но уже выданное остаётся
+  deps.nowMs = () => EARLY_USER_PROMO_DEADLINE_MS;
+  const afterRes = await handleRequest(
+    new Request("https://fn.example/v1/badges/early-user", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ uid: "999888777666" }),
+    }),
+    deps,
+  );
+  assert.equal(afterRes.status, 200);
+  const afterJson = await afterRes.json();
+  assert.equal(afterJson.ok, true);
+  assert.equal(afterJson.active, false);
+  assert.equal(afterJson.granted, false);
+});
+
+test("ads auto-analyze sanitizes non-finite duration_ms without propagating NaN", async () => {
+  const { deps } = makeMemoryDeps();
+  const res = await handleRequest(
+    new Request("https://fn.example/v1/ads/auto-analyze", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        aweme_id: "744000999888",
+        duration_ms: "not-a-number",
+        frames: [{ ts_ms: 500, image_base64: "/9j/4AAQ" }],
+      }),
+    }),
+    deps,
+  );
+  assert.equal(res.status, 200);
+  const json = await res.json();
+  assert.equal(json.ok, true);
 });

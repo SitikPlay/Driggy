@@ -22,6 +22,8 @@ export interface GeminiCallInput {
 }
 
 export const DEFAULT_GEMINI_MODELS = [
+  "gemini-2.5-flash-lite",
+  "gemini-2.5-flash",
   "gemini-flash-lite-latest",
   "gemini-3.1-flash-lite",
   "gemini-3-flash-preview",
@@ -43,12 +45,16 @@ export interface HandlerDeps {
   query: <T = Record<string, unknown>>(sql: string, params?: unknown[]) => Promise<QueryResult<T>>;
   uploadClip?: (key: string, bytes: Uint8Array, contentType: string) => Promise<void>;
   analyzeWithAi?: (input: GeminiCallInput) => Promise<GeminiParsedResult>;
+  nowMs?: () => number;
   env: {
     AI_API_KEY?: string;
     AI_MODEL?: string;
     ADMIN_SECRET?: string;
   };
 }
+
+// 2027-01-01T00:00:00+03:00 (2026-12-31T21:00:00.000Z)
+export const EARLY_USER_PROMO_DEADLINE_MS = Date.UTC(2026, 11, 31, 21, 0, 0);
 
 const VALID_PREFIX_RE = /^[0-9a-f]{4,5}$/;
 const VALID_UID_RE = /^[0-9]{4,32}$/;
@@ -81,6 +87,12 @@ export function constantTimeEqual(a: string, b: string): boolean {
     diff |= ca ^ cb;
   }
   return diff === 0;
+}
+
+function clampFiniteInt(value: unknown, fallback: number, min: number, max: number): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(num)));
 }
 
 function jsonResponse(body: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
@@ -263,6 +275,55 @@ async function handleAdminBadgeMutation(request: Request, deps: HandlerDeps, gra
 
   await deps.query("DELETE FROM user_badges WHERE uid = $1 AND badge_id = $2", [uid, badgeId]);
   return jsonResponse({ ok: true, action: "revoked", uid, badge_id: badgeId }, 200);
+}
+
+async function handleClaimEarlyUser(request: Request, deps: HandlerDeps): Promise<Response> {
+  let body: Record<string, unknown>;
+  try {
+    body = (await request.json()) as Record<string, unknown>;
+  } catch {
+    return jsonResponse({ error: "Ожидался корректный JSON-объект." }, 400);
+  }
+
+  const uid = typeof body?.uid === "string" ? body.uid.trim() : "";
+  if (!VALID_UID_RE.test(uid)) {
+    return jsonResponse({ error: "Поле uid должно содержать от 4 до 32 цифр." }, 400);
+  }
+
+  const nowMs = deps.nowMs ? deps.nowMs() : Date.now();
+  if (nowMs >= EARLY_USER_PROMO_DEADLINE_MS) {
+    return jsonResponse(
+      {
+        ok: true,
+        active: false,
+        granted: false,
+        badge_id: "early_user",
+        deadline_iso: "2027-01-01T00:00:00+03:00",
+        message: "Раздача значка «Ранний пользователь» завершилась 1 января.",
+      },
+      200,
+    );
+  }
+
+  await deps.query(
+    `INSERT INTO badges (id, name, description, icon, sort_order)
+     VALUES ('early_user', 'Ранний пользователь', 'Один из первых участников сообщества Driggy (выдаётся всем до 1 января).', 'early_user', 4)
+     ON CONFLICT (id) DO NOTHING`,
+  );
+  await deps.query(
+    "INSERT INTO user_badges (uid, badge_id) VALUES ($1, 'early_user') ON CONFLICT (uid, badge_id) DO NOTHING",
+    [uid],
+  );
+  return jsonResponse(
+    {
+      ok: true,
+      active: true,
+      granted: true,
+      badge_id: "early_user",
+      deadline_iso: "2027-01-01T00:00:00+03:00",
+    },
+    200,
+  );
 }
 
 async function handleAdminUserBadges(request: Request, url: URL, deps: HandlerDeps): Promise<Response> {
@@ -467,7 +528,7 @@ async function handleReportAd(request: Request, deps: HandlerDeps): Promise<Resp
   const authorUid = typeof body.author_uid === "string" ? body.author_uid.trim().slice(0, 40) : "";
   const startMs = Math.round(Number(body.start_ms ?? 0));
   const endMs = Math.round(Number(body.end_ms ?? 0));
-  const durationMs = Math.max(0, Math.round(Number(body.duration_ms ?? 0)));
+  const durationMs = clampFiniteInt(body.duration_ms ?? 0, 0, 0, 1_200_000);
   const videoBase64 = typeof body.video_base64 === "string" ? body.video_base64.trim() : "";
   const mimeType = typeof body.mime_type === "string" && body.mime_type.trim()
     ? body.mime_type.trim()
@@ -628,7 +689,7 @@ async function handleAutoAnalyzeAd(request: Request, deps: HandlerDeps): Promise
     return jsonResponse({ error: "Некорректный aweme_id." }, 400);
   }
   const authorUid = typeof body.author_uid === "string" ? body.author_uid.trim().slice(0, 40) : "";
-  const durationMs = Math.max(1000, Math.min(900_000, Math.round(Number(body.duration_ms ?? 0))));
+  const durationMs = clampFiniteInt(body.duration_ms ?? 0, 15_000, 1000, 900_000);
   const caption = typeof body.caption === "string" ? body.caption.trim().slice(0, 400) : "";
   const rawFrames = Array.isArray(body.frames) ? body.frames : [];
 
@@ -674,7 +735,7 @@ async function handleAutoAnalyzeAd(request: Request, deps: HandlerDeps): Promise
   for (const item of rawFrames.slice(0, 10)) {
     if (!item || typeof item !== "object") continue;
     const obj = item as Record<string, unknown>;
-    const tsMs = Math.max(0, Math.min(durationMs, Math.round(Number(obj.ts_ms ?? 0))));
+    const tsMs = clampFiniteInt(obj.ts_ms ?? 0, 0, 0, durationMs);
     const imgB64 = typeof obj.image_base64 === "string" ? obj.image_base64.trim() : "";
     if (!imgB64 || imgB64.length > 260_000) continue;
     frameBytesTotal += Math.floor((imgB64.length * 3) / 4);
@@ -714,8 +775,8 @@ async function handleAutoAnalyzeAd(request: Request, deps: HandlerDeps): Promise
     for (const s of rawSegs) {
       if (!s || typeof s !== "object") continue;
       const seg = s as Record<string, unknown>;
-      const startMs = Math.max(0, Math.min(durationMs - 500, Math.round(Number(seg.start_ms ?? 0))));
-      const endMs = Math.max(startMs + 800, Math.min(durationMs, Math.round(Number(seg.end_ms ?? durationMs))));
+      const startMs = clampFiniteInt(seg.start_ms ?? 0, 0, 0, Math.max(0, durationMs - 500));
+      const endMs = clampFiniteInt(seg.end_ms ?? durationMs, durationMs, startMs + 800, durationMs);
       const conf = Number(seg.confidence ?? aiOut.confidence ?? 0.75);
       if (!Number.isFinite(conf) || conf < 0.55 || endMs - startMs < 900) continue;
       segments.push({
@@ -874,7 +935,7 @@ async function handlePostVideoChapters(request: Request, deps: HandlerDeps): Pro
 
   const uid = typeof body.uid === "string" ? body.uid.trim() : "";
   const awemeId = typeof body.aweme_id === "string" ? body.aweme_id.trim() : "";
-  const durationMs = Math.max(1000, Math.min(1_200_000, Math.round(Number(body.duration_ms ?? 0))));
+  const durationMs = clampFiniteInt(body.duration_ms ?? 0, 60_000, 1000, 1_200_000);
   const caption = typeof body.caption === "string" ? body.caption.trim().slice(0, 400) : "";
   const mode = typeof body.mode === "string" ? body.mode.trim().toLowerCase() : "";
 
@@ -935,7 +996,7 @@ async function handlePostVideoChapters(request: Request, deps: HandlerDeps): Pro
   for (const item of rawFrames.slice(0, 12)) {
     if (!item || typeof item !== "object") continue;
     const obj = item as Record<string, unknown>;
-    const tsMs = Math.max(0, Math.min(durationMs, Math.round(Number(obj.ts_ms ?? 0))));
+    const tsMs = clampFiniteInt(obj.ts_ms ?? 0, 0, 0, durationMs);
     const imgB64 = typeof obj.image_base64 === "string" ? obj.image_base64.trim() : "";
     if (!imgB64 || imgB64.length > 260_000) continue;
     validFrames++;
@@ -1081,7 +1142,16 @@ export async function handleRequest(request: Request, deps: HandlerDeps): Promis
   const url = new URL(request.url);
   const path = url.pathname.replace(/\/+$/, "") || "/";
 
-  if (request.method === "GET" && (path === "/health" || path === "/")) {
+  if ((request.method === "GET" || request.method === "HEAD") && (path === "/health" || path === "/")) {
+    if (request.method === "HEAD") {
+      return new Response(null, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "no-store",
+        },
+      });
+    }
     return jsonResponse({ ok: true, service: "driggy-api", schema: "sha256-uid-v1" });
   }
   if (request.method === "GET" && path === "/v1/badges/snapshot") {
@@ -1089,6 +1159,9 @@ export async function handleRequest(request: Request, deps: HandlerDeps): Promis
   }
   if (request.method === "GET" && path === "/v1/badges/prefix") {
     return handlePublicPrefix(request, url, deps);
+  }
+  if (request.method === "POST" && path === "/v1/badges/early-user") {
+    return handleClaimEarlyUser(request, deps);
   }
   if (request.method === "GET" && path === "/v1/admin/badges/user") {
     return handleAdminUserBadges(request, url, deps);

@@ -52,6 +52,8 @@ object ShareAdPatch : BytecodePatch {
     private const val LIST_TYPE = "Ljava/util/List;"
     private const val ITERABLE_TYPE = "Ljava/lang/Iterable;"
     private const val SHARE_HOOK = "Ldev/driggy/tiktok/ShareHook;"
+    private const val ACCENT_HOOK = "Ldev/driggy/tiktok/AccentHook;"
+    private const val RV_HOLDER = "Landroidx/recyclerview/widget/RecyclerView\$ViewHolder;"
 
     private val fpProtocol = Fingerprint(
         name = "TTSheetActionProtocol.build",
@@ -109,6 +111,13 @@ object ShareAdPatch : BytecodePatch {
         "moveReportActionFirst",
         listOf(LIST_TYPE),
         LIST_TYPE,
+    )
+
+    private val onShareActionBoundRef = ImmutableMethodReference(
+        ACCENT_HOOK,
+        "onShareActionBound",
+        listOf("Ljava/lang/Object;"),
+        "V",
     )
 
     override fun apply(context: PatchExecutionContext): PatchOutcome {
@@ -187,9 +196,10 @@ object ShareAdPatch : BytecodePatch {
         val sortHooks = AtomicInteger(0)
         val protocolHooks = AtomicInteger(0)
         val ktsHooks = AtomicInteger(0)
+        val actionBindHooks = AtomicInteger(0)
 
         // Проход 2: находим конкретную реализацию key() == "report" для извлечения методов иконок/текста,
-        //           а также патчим TTSheetActionProtocol, конструктор PanelConfig и компаратор.
+        //           а также патчим TTSheetActionProtocol, конструктор PanelConfig, компаратор и ViewHolder действий.
         context.forEachDex(parallelism = 4) { entry ->
             val dex = entry.dexFile()
             for (cls in entry.classes()) {
@@ -246,6 +256,26 @@ object ShareAdPatch : BytecodePatch {
                     }
                 }
 
+                for (m in cls.methods) {
+                    val impl = m.implementation ?: continue
+                    val hasActionOrientation = impl.instructions.any { ins ->
+                        val ref = (ins as? ReferenceInstruction)?.reference
+                        ref is StringReference && ref.string == "action_orientation"
+                    }
+                    if (m.name == "onBindViewHolder" &&
+                        m.parameterTypes == listOf(RV_HOLDER, "I") &&
+                        m.returnType == "V" &&
+                        hasActionOrientation
+                    ) {
+                        val holderReg = impl.registerCount - 2
+                        val patched = injectVoidStaticAtReturn(impl, holderReg, onShareActionBoundRef)
+                        if (patched != null) {
+                            entry.replaceMethod(cls, m, patched)
+                            actionBindHooks.incrementAndGet()
+                        }
+                    }
+                }
+
                 if (!reportActionCaptured.get() && cls.interfaces.size == 1) {
                     val knownIface = foundIface.get()
                     if (knownIface != null && cls.interfaces.first() != knownIface) continue
@@ -292,14 +322,14 @@ object ShareAdPatch : BytecodePatch {
             )
         }
 
-        val total = protocolHooks.get() + ktsHooks.get() + sortHooks.get()
+        val total = protocolHooks.get() + ktsHooks.get() + sortHooks.get() + actionBindHooks.get()
         val note = if (sortHooks.get() == 0) " (компаратор $LIST_TYPE не найден — работает базовый порядок)" else ""
         return PatchOutcome(
             patchId = id,
             patchName = name,
             status = PatchOutcome.Status.APPLIED,
             replacements = total,
-            details = "Меню Поделиться: proto=${protocolHooks.get()}, config=${ktsHooks.get()}, приоритет 0=${sortHooks.get()}, iface=${descToJavaName(resolvedIface ?: "")}$note",
+            details = "Меню Поделиться: proto=${protocolHooks.get()}, config=${ktsHooks.get()}, приоритет=${sortHooks.get()}, акцент=${actionBindHooks.get()}, iface=${descToJavaName(resolvedIface ?: "")}$note",
         )
     }
 

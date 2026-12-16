@@ -385,14 +385,35 @@ public final class VoiceSearchHook {
 
         if (!delivered && fragmentObj != null) {
             try {
-                Method yy = fragmentObj.getClass().getMethod("YY");
-                Object editObj = yy.invoke(fragmentObj);
-                if (editObj instanceof EditText) {
-                    EditText et = (EditText) editObj;
-                    et.setText(cleanQuery);
-                    Editable ed = et.getText();
-                    if (ed != null) et.setSelection(ed.length());
-                    delivered = true;
+                Method editGetter = null;
+                for (String name : new String[]{"jZ", "YY", "XK"}) {
+                    try {
+                        Method cand = fragmentObj.getClass().getMethod(name);
+                        if (EditText.class.isAssignableFrom(cand.getReturnType())) {
+                            editGetter = cand;
+                            break;
+                        }
+                    } catch (NoSuchMethodException ignored) {
+                    }
+                }
+                if (editGetter == null) {
+                    for (Method m : fragmentObj.getClass().getMethods()) {
+                        if (m.getParameterTypes().length == 0
+                                && EditText.class.isAssignableFrom(m.getReturnType())) {
+                            editGetter = m;
+                            break;
+                        }
+                    }
+                }
+                if (editGetter != null) {
+                    Object editObj = editGetter.invoke(fragmentObj);
+                    if (editObj instanceof EditText) {
+                        EditText et = (EditText) editObj;
+                        et.setText(cleanQuery);
+                        Editable ed = et.getText();
+                        if (ed != null) et.setSelection(ed.length());
+                        delivered = true;
+                    }
                 }
             } catch (Throwable ignored) {
             }

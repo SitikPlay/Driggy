@@ -131,11 +131,13 @@ def build_mod(
         print(f"    Формат DEX: {base_dex_fmt}, целевой API для инструментов: {resolved_api}")
 
         print("==> Компиляция Java-расширения Driggy (javac + d8)...")
+        repo_root = os.path.dirname(root_dir)
+        stubs_candidate = os.path.join(repo_root, "extension", "src", "stubs", "java")
         ext_dex_path = tools.compile_extension_dex(
-            sources_dir=os.path.join(os.path.dirname(root_dir), "extension", "src", "main", "java"),
+            sources_dir=os.path.join(repo_root, "extension", "src", "main", "java"),
             work_dir=work_dir,
             min_api=resolved_api,
-            stubs_dir=None,
+            stubs_dir=stubs_candidate if os.path.isdir(stubs_candidate) else None,
         )
         with open(ext_dex_path, "rb") as f:
             ext_dex_bytes = f.read()

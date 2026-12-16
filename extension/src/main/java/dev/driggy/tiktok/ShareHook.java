@@ -52,6 +52,9 @@ public final class ShareHook {
     private static final String RUNTIME_ASSET = "driggy_runtime.properties";
     private static final String ACTION_KEY = "driggy_report_ad";
     private static final String ACTION_LABEL = "Сообщить о рекламе";
+    private static final String ACTION_CHAPTERS_KEY = "driggy_video_chapters";
+    private static final String ACTION_CHAPTERS_LABEL = "Разбить на части";
+    static final String SHARE_BADGE_VIEW_TAG = "DRIGGY_SHARE_ACTION_ICON";
 
     private static volatile boolean metaLoaded;
     private static volatile Properties runtimeProps = new Properties();
@@ -63,7 +66,7 @@ public final class ShareHook {
 
     @SuppressWarnings({"unchecked", "rawtypes"})
     public static void onShareConfigCreated(Object config) {
-        if (config == null || !DriggyConfig.reportAdShare()) {
+        if (config == null || !hasAnyShareActionEnabled()) {
             return;
         }
         try {
@@ -85,13 +88,13 @@ public final class ShareHook {
                     runtimeProps.getProperty("share.builder.actionsField", "LJFF")
             );
             Object actionsObj = readField(config, actionsField);
-            Object proxyAction = createReportSheetAction(config.getClass().getClassLoader(), aweme);
-            if (proxyAction == null) {
+            List driggyActions = buildDriggyActions(config.getClass().getClassLoader(), aweme);
+            if (driggyActions.isEmpty()) {
                 return;
             }
 
             List updated = new ArrayList();
-            updated.add(proxyAction);
+            updated.addAll(driggyActions);
             if (actionsObj instanceof List) {
                 List existing = (List) actionsObj;
                 for (Object item : existing) {
@@ -103,16 +106,18 @@ public final class ShareHook {
             if (!writeField(config, actionsField, updated) && actionsObj instanceof List) {
                 List list = (List) actionsObj;
                 removeExistingReportActions(list);
-                list.add(0, proxyAction);
+                for (int i = driggyActions.size() - 1; i >= 0; i--) {
+                    list.add(0, driggyActions.get(i));
+                }
             }
         } catch (Throwable t) {
-            Log.w(TAG, "Не удалось добавить кнопку «Сообщить о рекламе» в конфигурацию Поделиться", t);
+            Log.w(TAG, "Не удалось добавить действия Driggy в конфигурацию Поделиться", t);
         }
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
     public static void onSheetBuilt(Object builder) {
-        if (builder == null || !DriggyConfig.reportAdShare()) {
+        if (builder == null || !hasAnyShareActionEnabled()) {
             return;
         }
         try {
@@ -132,36 +137,41 @@ public final class ShareHook {
             List list = (List) actionsObj;
             removeExistingReportActions(list);
 
-            Object proxyAction = createReportSheetAction(builder.getClass().getClassLoader(), aweme);
-            if (proxyAction != null) {
-                list.add(0, proxyAction);
+            List driggyActions = buildDriggyActions(builder.getClass().getClassLoader(), aweme);
+            for (int i = driggyActions.size() - 1; i >= 0; i--) {
+                list.add(0, driggyActions.get(i));
             }
         } catch (Throwable t) {
-            Log.w(TAG, "Не удалось добавить кнопку «Сообщить о рекламе» в Поделиться", t);
+            Log.w(TAG, "Не удалось добавить действия Driggy в Поделиться", t);
         }
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
     public static List moveReportActionFirst(List items) {
-        if (items == null || items.size() <= 1 || !DriggyConfig.reportAdShare()) {
+        if (items == null || items.size() <= 1 || !hasAnyShareActionEnabled()) {
             return items;
         }
         try {
-            int hitIdx = -1;
+            Object reportAction = null;
+            Object chaptersAction = null;
             for (int i = 0; i < items.size(); i++) {
-                if (isDriggyReportAction(items.get(i))) {
-                    hitIdx = i;
-                    break;
+                String k = extractActionKey(items.get(i));
+                if (ACTION_KEY.equals(k) && reportAction == null) {
+                    reportAction = items.get(i);
+                } else if (ACTION_CHAPTERS_KEY.equals(k) && chaptersAction == null) {
+                    chaptersAction = items.get(i);
                 }
             }
-            if (hitIdx <= 0) {
+            if (reportAction == null && chaptersAction == null) {
                 return items;
             }
             List reordered = new ArrayList(items.size());
-            reordered.add(items.get(hitIdx));
+            if (reportAction != null) reordered.add(reportAction);
+            if (chaptersAction != null) reordered.add(chaptersAction);
             for (int i = 0; i < items.size(); i++) {
-                if (i != hitIdx) {
-                    reordered.add(items.get(i));
+                Object item = items.get(i);
+                if (!isDriggyReportAction(item)) {
+                    reordered.add(item);
                 }
             }
             return reordered;
@@ -170,9 +180,38 @@ public final class ShareHook {
         }
     }
 
+    private static boolean hasAnyShareActionEnabled() {
+        return DriggyConfig.reportAdShare() || DriggyConfig.videoChaptersEnabled();
+    }
+
+    private static List<Object> buildDriggyActions(ClassLoader cl, Aweme aweme) {
+        List<Object> actions = new ArrayList<Object>(2);
+        if (DriggyConfig.reportAdShare()) {
+            Object a = createDriggySheetAction(cl, aweme, ACTION_KEY, ACTION_LABEL, DriggyMd3.GlyphKind.SHIELD);
+            if (a != null) actions.add(a);
+        }
+        if (DriggyConfig.videoChaptersEnabled()) {
+            try {
+                if (aweme != null && aweme.getVideo() != null) {
+                    Object b = createDriggySheetAction(
+                            cl, aweme, ACTION_CHAPTERS_KEY, ACTION_CHAPTERS_LABEL, DriggyMd3.GlyphKind.CHAPTERS);
+                    if (b != null) actions.add(b);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return actions;
+    }
+
     // ------------------- Прокси реализации интерфейса SheetAction TikTok
 
-    private static Object createReportSheetAction(ClassLoader cl, final Aweme aweme) {
+    private static Object createDriggySheetAction(
+            ClassLoader cl,
+            final Aweme aweme,
+            final String actionKey,
+            final String actionLabel,
+            final DriggyMd3.GlyphKind glyphKind
+    ) {
         try {
             String ifaceName = runtimeProps.getProperty("share.sheetAction.iface", "");
             if (ifaceName.isEmpty()) return null;
@@ -211,14 +250,14 @@ public final class ShareHook {
                         return args != null && args[0] == proxy;
                     }
                     if ("hashCode".equals(name) && pts.length == 0) {
-                        return ACTION_KEY.hashCode();
+                        return actionKey.hashCode();
                     }
                     if ("toString".equals(name) && pts.length == 0) {
-                        return "DriggyReportAdAction";
+                        return "DriggySheetAction(" + actionKey + ")";
                     }
 
                     if ("key".equals(name) && pts.length == 0 && ret == String.class) {
-                        return ACTION_KEY;
+                        return actionKey;
                     }
                     if ("enable".equals(name) && pts.length == 0 && ret == boolean.class) {
                         return Boolean.TRUE;
@@ -227,25 +266,25 @@ public final class ShareHook {
                         return Boolean.TRUE;
                     }
                     if (!labelMethod.isEmpty() && labelMethod.equals(name) && pts.length == 0 && ret == String.class) {
-                        return ACTION_LABEL;
+                        return actionLabel;
                     }
                     if (pts.length == 1 && TextView.class.isAssignableFrom(pts[0]) && ret == void.class) {
                         if (args != null && args[0] instanceof TextView) {
-                            ((TextView) args[0]).setText(ACTION_LABEL);
+                            ((TextView) args[0]).setText(actionLabel);
                         }
                         return null;
                     }
                     if (pts.length == 3 && ImageView.class.isAssignableFrom(pts[0]) && ret == void.class) {
                         if (args != null && args[0] instanceof ImageView) {
-                            applyActionBadgeIcon((ImageView) args[0]);
+                            applyActionBadgeIcon((ImageView) args[0], glyphKind);
                         }
                         return null;
                     }
                     if (pts.length == 2 && ret == void.class && (pts[0] == View.class || pts[1] == Context.class)) {
-                        // Перехватываем только реальные click-методы (исключая LJJIL и др. коллбэки видимости).
+                        // Перехватываем только реальные click-методы (исключая коллбэки видимости).
                         if (clickMethods.contains(name)) {
                             Context ctx = findContextFromArgs(args);
-                            triggerOpenSheetDebounced(ctx, aweme);
+                            triggerActionDebounced(ctx, aweme, actionKey);
                         }
                         return null;
                     }
@@ -279,16 +318,17 @@ public final class ShareHook {
             };
             return Proxy.newProxyInstance(loader, new Class<?>[]{iface}, handler);
         } catch (Throwable t) {
-            Log.w(TAG, "Ошибка создания Proxy SheetAction", t);
+            Log.w(TAG, "Ошибка создания Proxy SheetAction для " + actionKey, t);
             return null;
         }
     }
 
-    private static void applyActionBadgeIcon(ImageView iv) {
+    private static void applyActionBadgeIcon(ImageView iv, DriggyMd3.GlyphKind glyph) {
         if (iv == null) return;
         try {
             Context ctx = iv.getContext();
             if (ctx == null) return;
+            iv.setTag(SHARE_BADGE_VIEW_TAG);
             iv.clearColorFilter();
             DriggyMd3.Palette m3 = DriggyMd3.currentPalette(ctx);
             float d = ctx.getResources().getDisplayMetrics().density;
@@ -296,16 +336,16 @@ public final class ShareHook {
             Bitmap bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888);
             Canvas c = new Canvas(bmp);
             Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-            p.setColor(m3.primaryContainer);
+            p.setColor(m3.primary);
             c.drawCircle(sizePx / 2f, sizePx / 2f, sizePx / 2f, p);
             Paint glyphPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
             DriggyMd3.drawGlyph(
                     c,
-                    DriggyMd3.GlyphKind.SHIELD,
+                    glyph != null ? glyph : DriggyMd3.GlyphKind.SHIELD,
                     sizePx / 2f,
                     sizePx / 2f,
                     sizePx * 0.27f,
-                    m3.onPrimaryContainer,
+                    m3.onPrimary,
                     glyphPaint
             );
             Drawable bd = new BitmapDrawable(ctx.getResources(), bmp);
@@ -315,9 +355,9 @@ public final class ShareHook {
         }
     }
 
-    // ------------------- Bottom Sheet выбора отрезка «От ... До ... сек» и отправки в ИИ
+    // ------------------- Выполнение действий меню «Поделиться»
 
-    private static void triggerOpenSheetDebounced(final Context rawCtx, final Aweme aweme) {
+    private static void triggerActionDebounced(final Context rawCtx, final Aweme aweme, final String actionKey) {
         long now = SystemClock.uptimeMillis();
         long prev = LAST_CLICK_MS.get();
         if (now - prev < 650L || !LAST_CLICK_MS.compareAndSet(prev, now)) {
@@ -328,14 +368,22 @@ public final class ShareHook {
             @Override
             public void run() {
                 try {
-                    openReportSheet(rawCtx, aweme);
+                    if (ACTION_CHAPTERS_KEY.equals(actionKey)) {
+                        Activity host = resolveHostActivity(rawCtx);
+                        if (host != null && aweme != null) {
+                            VideoChaptersHelper.openFromShareSheet(
+                                    host, aweme, extractAid(aweme), resolveDurationMs(aweme));
+                        }
+                    } else {
+                        openReportSheet(rawCtx, aweme);
+                    }
                 } catch (Throwable t) {
-                    Log.e(TAG, "Ошибка открытия формы жалобы на рекламу", t);
+                    Log.e(TAG, "Ошибка выполнения действия Поделиться: " + actionKey, t);
                     Activity act = resolveHostActivity(rawCtx);
                     if (act != null) {
                         DriggyMd3.showOverlaySnackbar(
                                 act,
-                                "Не удалось открыть форму: " + t.getClass().getSimpleName(),
+                                "Не удалось открыть: " + t.getClass().getSimpleName(),
                                 null,
                                 null
                         );
@@ -546,15 +594,20 @@ public final class ShareHook {
         }
     }
 
-    private static boolean isDriggyReportAction(Object obj) {
-        if (obj == null) return false;
+    private static String extractActionKey(Object obj) {
+        if (obj == null) return "";
         try {
             Method km = obj.getClass().getMethod("key");
             Object res = km.invoke(obj);
-            return ACTION_KEY.equals(res);
+            return res instanceof String ? (String) res : "";
         } catch (Throwable ignored) {
-            return false;
+            return "";
         }
+    }
+
+    private static boolean isDriggyReportAction(Object obj) {
+        String key = extractActionKey(obj);
+        return ACTION_KEY.equals(key) || ACTION_CHAPTERS_KEY.equals(key);
     }
 
     private static Object readField(Object target, String name) {

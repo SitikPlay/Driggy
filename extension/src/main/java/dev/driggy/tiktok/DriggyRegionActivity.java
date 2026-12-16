@@ -32,7 +32,7 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Полноэкранное окно выбора региона внутри TikTok (143 страны) в стиле Material 3 / TikTok.
+ * Полноэкранное окно выбора региона внутри TikTok (230 стран) в стиле Material 3 / TikTok.
  * Заменяет системное всплывающее диалоговое окно Android.
  */
 public final class DriggyRegionActivity extends Activity {
