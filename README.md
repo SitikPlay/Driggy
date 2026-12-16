@@ -13,9 +13,9 @@
 - **Смена региона (230 стран):** каталог независимо сгенерирован из открытых стандартов ISO 3166-1 и ITU-T E.212 (`pbakondy/mcc-mnc-list`, MIT); подменяет `TelephonyManager`, `SubscriptionManager`, `SubscriptionInfo`, `SystemProperties.get` (`gsm.*`) и `Locale.getCountry()` без изменения языка интерфейса, с отдельным экраном выбора и поиска страны `DriggyRegionActivity`.
 - **Темы, акцент и загрузка с фигурами:** динамический цвет обоев Android 12+ (Material You, Google LLC), запасной акцент и выбор палитры (`#RRGGBB`), переключение ярлыка приложения и подмена двойного индикатора загрузки TikTok через `LoadingShapesPatch`.
 - **Видео, плеер, репост комментариев и лента:** скачивание без водяного знака, снятие запрета на сохранение, постоянная шкала перемотки, закрепление 2x (порог 72 dp), тихий старт, отключение двойного лайка, фильтрация рекламы, LIVE, фото, коротких клипов, репостов, авто-дубляжа и TikTok Shop, а также очистка трекинга ссылок, копирование и **репост комментариев** (`tt_comment_repost` + диалог Driggy).
-- **ИИ-разметка и автопропуск рекламы:** кнопка «Сообщить о рекламе» в меню «Поделиться» вырезает фрагмент ролика (`от ... до ... сек`), а **«Автопропуск рекламы (ИИ)»** в разделе «Контроль ленты» автоматически определяет рекламные вставки по ключевым кадрам через Gemini + кэш Neon (`/v1/ads/auto-analyze`, `/v1/ads/segments`) и перематывает интеграцию или перелистывает рекламный ролик. Дополнительно **«Скрывать рекламу»** проверяет `Aweme.isAd`, `isSoftAd`, `AwemeRawAd`, `LinkAdData` и `AwemeCommerceStruct`.
+- **ИИ-разметка и автопропуск рекламы:** кнопка «Сообщить о рекламе» в меню «Поделиться» вырезает фрагмент ролика (`от ... до ... сек`), а **«Автопропуск рекламы (ИИ)»** в разделе «Контроль ленты» автоматически определяет рекламные вставки по ключевым кадрам через ИИ и облачный кэш (`/v1/ads/auto-analyze`, `/v1/ads/segments`) и перематывает интеграцию или перелистывает рекламный ролик. Дополнительно **«Скрывать рекламу»** проверяет `Aweme.isAd`, `isSoftAd`, `AwemeRawAd`, `LinkAdData` и `AwemeCommerceStruct`.
 - **Вход через Google всегда активен:** `GoogleAuthFallbackPatch` работает автоматически без отдельного переключателя, обычный вход TikTok (логин/почта/телефон + пароль) не затрагивается.
-- **Профиль, настройка значков и отображение везде (Neon Postgres):** экран **«Профиль и значки»** показывает текущий вошедший аккаунт TikTok, ваш UID, живой предпросмотр активных значков, полный каталог Driggy и персональные настройки отображения (включение/скрытие каждого значка, выбор **главного** значка #1 рядом с ником и отображение в профиле, ленте, видео, комментариях, чатах и LIVE). Для UID администратора в главном меню Driggy открывается единая **«Панель администратора»** с вводом пароля (`ADMIN_SECRET` из облака Neon, без файлов секретов на ПК).
+- **Профиль, настройка значков и отображение везде:** экран **«Профиль и значки»** показывает текущий вошедший аккаунт TikTok, ваш UID, живой предпросмотр активных значков, полный каталог Driggy и персональные настройки отображения (включение/скрытие каждого значка, выбор **главного** значка #1 рядом с ником и отображение в профиле, ленте, видео, комментариях, чатах и LIVE). Для UID администратора в главном меню Driggy открывается единая **«Панель администратора»** с вводом серверного пароля (`ADMIN_SECRET`), без файлов секретов на ПК.
 
 ---
 
@@ -77,12 +77,12 @@ cd C:\path\to\Driggy
 
 ---
 
-## Система значков и обучение ИИ (Neon + Vercel Relay + локальный кэш)
+## Система значков, ИИ-анализ и локальный кэш
 
-Основной сервер значков и ИИ-разметки работает на **Neon Functions + Neon Postgres + Neon Object Storage** ([`neon-backend/`](neon-backend/README.md)), а для стабильного доступа из РФ без VPN перед ним развёрнут лёгкий прокси [`relay-proxy/`](relay-proxy/README.md) (`https://driggy-api.vercel.app`). При необходимости можно также развернуть альтернативный read-only API значков на **Cloudflare Workers + Neon** из [`badge-api/`](badge-api/README.md):
+Серверная часть вынесена в отдельные модули [`neon-backend/`](neon-backend/README.md), [`relay-proxy/`](relay-proxy/README.md) и [`badge-api/`](badge-api/README.md):
 1. Клиент загружает публичный snapshot значков (`GET /v1/badges/snapshot`) с `ETag` не чаще заданного в [`DriggyConfig.java`](extension/src/main/java/dev/driggy/tiktok/DriggyConfig.java) интервала (по умолчанию `30` минут), кэширует на устройстве и ищет совпадения **строго локально по `SHA-256(uid)`**, не отправляя просматриваемые профили и свои данные в сеть.
 2. Оффлайн-иконки (`64×64` SVG и `128×128` PNG) лежат в [`config/badge_icons/`](config/badge_icons/) (`tester`, `developer`, `supporter`, `early_user`) и упаковываются в `assets/driggy_badges/`. Если API недоступен, клиент работает по локальному кэшу и [`config/badges.json`](config/badges.json) без падений.
-3. Инструкция по развёртыванию базы в Neon, деплою `neon-backend` / `relay-proxy` и админ-выдаче значков находится в [`neon-backend/README.md`](neon-backend/README.md), [`relay-proxy/README.md`](relay-proxy/README.md) и [`badge-api/README.md`](badge-api/README.md).
+3. Инструкция по развёртыванию сервера, прокси и выдаче значков находится в [`neon-backend/README.md`](neon-backend/README.md), [`relay-proxy/README.md`](relay-proxy/README.md) и [`badge-api/README.md`](badge-api/README.md).
 
 ---
 
@@ -98,7 +98,7 @@ cd C:\path\to\Driggy
 ## Приватность и сетевые адреса
 
 - Внутри пропатченного TikTok **нет** прокси-авторизации (Proof/MargyId), скрытого трекинга или сбора истории просмотров.
-- Клиент обращается только к штатным серверам **TikTok** и **Google**, вручную при проверке обновлений к **GitHub Releases** (`UpdateChecker.java`, репозиторий [`SitikPlay/Driggy`](https://github.com/SitikPlay/Driggy)) и к встроенному релею **Driggy API** (`https://driggy-api.vercel.app` → **Neon Function API**) для синхронизации read-only снимка значков и добровольной отправки вырезанных фрагментов по кнопке «Сообщить о рекламе». Ключ Gemini `AI_API_KEY` и строка подключения `DATABASE_URL` хранятся строго в переменных окружения сервера Neon.
+- Клиент обращается только к штатным серверам **TikTok** и **Google**, вручную при проверке обновлений к **GitHub Releases** (`UpdateChecker.java`, репозиторий [`SitikPlay/Driggy`](https://github.com/SitikPlay/Driggy)) и к встроенному **Driggy API** (`https://driggy-api.vercel.app`) для синхронизации read-only снимка значков и анализа рекламных вставок. Ключ ИИ (`AI_API_KEY`), пароль администратора (`ADMIN_SECRET`) и строка подключения к БД (`DATABASE_URL`) хранятся строго в переменных окружения сервера.
 - Сетевой загрузчик на ПК (`ApkDownloader` в `:builder`) обращается к каталогу `MargyT` (`git.narez.xyz` / `margy.narez.xyz`) только по явному флагу `--download`, после чего проверяет подпись официального APK по SHA-256.
 
 ---
@@ -109,11 +109,11 @@ cd C:\path\to\Driggy
 Driggy/
 ├── core/                 # Парсинг AXML, объединение split-APK, проверка SHA-256 подписи, dexlib2 + apksig
 ├── patches/              # 11 байткод-патчей на отпечатках (включая ShareAdPatch и Google Auth)
-├── extension/            # Код extension.dex (D8 --min-api 23), UI Material 3, вырезка клипов и Neon API
+├── extension/            # Код extension.dex (D8 --min-api 23), UI Material 3, вырезка клипов и клиент API
 ├── builder/              # CLI-сборщик на ПК для выпуска подписанного TikTok APK (--download / --input / --install)
-├── neon-backend/         # Neon Functions + Neon Object Storage (drg-ad-clips) + Gemini анализ и база значков
-├── relay-proxy/          # Vercel / Node прокси-релей (`https://driggy-api.vercel.app`) перед Neon Function API
-├── badge-api/            # Альтернативный read-only API значков для Cloudflare Workers + Neon SQL-схема
+├── neon-backend/         # Серверный API значков, объектное хранилище клипов (drg-ad-clips) и ИИ-анализ
+├── relay-proxy/          # Прокси-релей перед серверным API (`https://driggy-api.vercel.app`)
+├── badge-api/            # Альтернативный read-only API значков для Cloudflare Workers + SQL-схема Postgres
 ├── config/               # Fallback-каталог (badges.json), SVG/PNG иконки (badge_icons/) и 230 регионов (regions.json)
 ├── docs/screenshots/     # Реальные скриншоты интерфейса Material Design 3 в светлой и тёмной темах
 ├── assets-design/        # SVG и адаптивные PNG иконки приложения (в т.ч. 3 варианта дизайна в icons/)

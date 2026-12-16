@@ -152,7 +152,7 @@ public final class PlayerHook {
         }
     }
 
-    // ------------------- Автопропуск рекламы (обычный + ИИ Gemini/Neon)
+    // ------------------- Автопропуск рекламы (обычный + ИИ)
 
     /**
      * Вызывается из {@code VideoViewCell.onRenderFirstFrame}:

@@ -39,7 +39,7 @@ public final class DriggyConfig {
     public static final int THEME_MATERIAL_YOU = 1;
     public static final int DEFAULT_ACCENT = 0xFF1BBF7E;
 
-    // Встроенный адрес read-only/AI backend через Vercel relay (без секретов и ключей в APK)
+    // Встроенный адрес read-only/AI backend (без секретов и ключей в APK)
     public static final String GITHUB_REPO = "SitikPlay/Driggy";
     public static final String DEFAULT_BADGE_API_URL = "https://driggy-api.vercel.app";
     private static final String LEGACY_BADGE_API_URL = "https://br-steep-meadow-bgyc3zkw-api.compute.c-9.eu-central-1.aws.neon.tech";

@@ -115,7 +115,7 @@ function authorizeAdmin(request: Request, deps: HandlerDeps): Response | null {
   const expected = typeof deps.env?.ADMIN_SECRET === "string" ? deps.env.ADMIN_SECRET.trim() : "";
   if (expected.length < 6) {
     return jsonResponse(
-      { error: "Пароль администратора не задан в облаке Neon (переменная ADMIN_SECRET)." },
+      { error: "Пароль администратора не задан на сервере (переменная ADMIN_SECRET)." },
       503,
     );
   }
@@ -503,8 +503,8 @@ async function handleReportAd(request: Request, deps: HandlerDeps): Promise<Resp
     ad_type: "pending_dataset",
     brand: "",
     summary: videoBase64.length === 0
-      ? "Сохранено в обучающий датасет Neon (видеофрагмент не передан)."
-      : "Сохранено в обучающий датасет Neon (ключ ИИ не настроен на сервере).",
+      ? "Сохранено в обучающий датасет сервера (видеофрагмент не передан)."
+      : "Сохранено в обучающий датасет сервера (ключ ИИ не настроен на сервере).",
     confidence: null,
     raw: {},
   };
@@ -621,7 +621,7 @@ async function handleAutoAnalyzeAd(request: Request, deps: HandlerDeps): Promise
   const caption = typeof body.caption === "string" ? body.caption.trim().slice(0, 400) : "";
   const rawFrames = Array.isArray(body.frames) ? body.frames : [];
 
-  // Проверяем кэш базы Neon до обращения к ИИ
+  // Проверяем кэш базы данных до обращения к ИИ
   const cachedRes = await deps.query<{
     start_ms: number;
     end_ms: number;
@@ -777,7 +777,7 @@ export async function handleRequest(request: Request, deps: HandlerDeps): Promis
   const path = url.pathname.replace(/\/+$/, "") || "/";
 
   if (request.method === "GET" && (path === "/health" || path === "/")) {
-    return jsonResponse({ ok: true, service: "driggy-neon-api", schema: "sha256-uid-v1" });
+    return jsonResponse({ ok: true, service: "driggy-api", schema: "sha256-uid-v1" });
   }
   if (request.method === "GET" && path === "/v1/badges/snapshot") {
     return handlePublicSnapshot(request, deps);

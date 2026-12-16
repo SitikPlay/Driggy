@@ -549,8 +549,8 @@ public final class DriggySettingsActivity extends Activity {
                     DriggyMd3.GlyphKind.SHIELD,
                     "Панель администратора",
                     hasKey
-                            ? "Выдача и снятие значков по UID в базе Neon"
-                            : "Выдача значков по UID • требуется пароль Neon",
+                            ? "Выдача и снятие значков по UID"
+                            : "Выдача значков по UID • требуется пароль администратора",
                     new View.OnClickListener() {
                         @Override
                         public void onClick(View v) {
@@ -1129,7 +1129,7 @@ public final class DriggySettingsActivity extends Activity {
         items.add(featureItem(DriggyMd3.ShapeKind.SOFT_HEX, DriggyMd3.GlyphKind.SHIELD,
                 DriggyConfig.KEY_AI_AUTO_AD_SKIP, true,
                 "Автопропуск рекламы (ИИ)",
-                "Нейросеть Gemini + кэш Neon находят встроенные интеграции по кадрам и автоматически перематывают их"));
+                "Нейросеть и облачный кэш находят встроенные интеграции по кадрам и автоматически перематывают их"));
         items.add(featureItem(DriggyMd3.ShapeKind.SQUIRCLE, DriggyMd3.GlyphKind.CLIP_SHORT,
                 DriggyConfig.KEY_HIDE_SHORT_CLIPS, false,
                 "Фильтр коротких клипов (< 7 сек)",
@@ -1699,8 +1699,8 @@ public final class DriggySettingsActivity extends Activity {
 
         TextView tvKeyInfo = new TextView(this);
         tvKeyInfo.setText(secret.isEmpty()
-                ? "Задайте свой короткий пароль (от 6 символов) в переменной ADMIN_SECRET в облаке Neon (console.neon.tech → проект Driggy → Functions → api) и введите его здесь. На ПК секреты не хранятся; пароль сохраняется только в памяти этого телефона."
-                : ("Пароль сохранён на устройстве (" + secret.length() + " симв.) • управление БД Neon и облачным снимком активно."));
+                ? "Задайте свой короткий пароль (от 6 символов) в настройках серверного API (ADMIN_SECRET) и введите его здесь. На ПК секреты не хранятся; пароль сохраняется только в памяти этого телефона."
+                : ("Пароль сохранён на устройстве (" + secret.length() + " симв.) • управление базой значков и снимком активно."));
         tvKeyInfo.setTextColor(secret.isEmpty() ? m3.onSurfaceVariant : m3.onSurface);
         tvKeyInfo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         tvKeyInfo.setLineSpacing(0f, 1.25f);
@@ -1797,7 +1797,7 @@ public final class DriggySettingsActivity extends Activity {
         quickRow.addView(pickBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         targetCard.addView(quickRow, qRowLp);
 
-        TextView queryBtn = DriggyMd3.makeFilledButton(this, m3, "Проверить значки в базе Neon", new View.OnClickListener() {
+        TextView queryBtn = DriggyMd3.makeFilledButton(this, m3, "Проверить значки на сервере", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 String val = uidInput.getText().toString().trim();
@@ -1815,7 +1815,7 @@ public final class DriggySettingsActivity extends Activity {
         if (!adminTargetStatus.isEmpty()) {
             statusText = adminTargetStatus;
         } else if (secret.isEmpty()) {
-            statusText = "Укажите ключ выше, чтобы проверять и изменять значки в базе Neon.";
+            statusText = "Укажите пароль выше, чтобы проверять и изменять значки.";
         } else {
             statusText = "Нажмите «Проверить» или сразу выберите действие «Выдать» / «Снять» ниже.";
         }
@@ -1915,7 +1915,7 @@ public final class DriggySettingsActivity extends Activity {
             parent.addView(row);
         }
 
-        addSectionHeader(parent, "Владельцы значков в базе Neon");
+        addSectionHeader(parent, "Владельцы значков на сервере");
         LinearLayout ownersCard = makeSectionCard();
         TextView refreshOwnersBtn = DriggyMd3.makeTonalButton(
                 this,
@@ -2019,7 +2019,7 @@ public final class DriggySettingsActivity extends Activity {
                             adminTargetLoaded = true;
                             adminTargetBadgeIds.clear();
                             adminTargetBadgeIds.addAll(badgeIds);
-                            adminTargetStatus = "БД Neon (UID " + uid + "): выдано значков " + badgeIds.size();
+                            adminTargetStatus = "Сервер (UID " + uid + "): выдано значков " + badgeIds.size();
                         } else {
                             adminTargetLoaded = false;
                             adminTargetStatus = message;
@@ -2123,7 +2123,7 @@ public final class DriggySettingsActivity extends Activity {
     private void openAdminSecretDialog() {
         final EditText input = new EditText(this);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        input.setHint("Пароль из Neon (от 6 символов)");
+        input.setHint("Пароль администратора (от 6 символов)");
         input.setText(DriggyConfig.adminSecret());
         input.setTextColor(m3.onSurface);
         input.setHintTextColor(m3.onSurfaceVariant);
@@ -2141,7 +2141,7 @@ public final class DriggySettingsActivity extends Activity {
                 m3,
                 null,
                 "Пароль администратора",
-                "Переменная ADMIN_SECRET задаётся в облачной панели Neon (console.neon.tech → проект Driggy → Functions → api → Environment variables). На ПК секреты не хранятся; введённый пароль остаётся только на этом телефоне.",
+                "Переменная ADMIN_SECRET задаётся в настройках серверного API. На ПК секреты не хранятся; введённый пароль остаётся только на этом телефоне.",
                 input,
                 "Сохранить",
                 new DriggyMd3.OnDialogClickListener() {

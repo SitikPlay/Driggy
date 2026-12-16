@@ -27,8 +27,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Клиент взаимодействия с Neon Function API для обучения ИИ-разметки рекламных вставок.
- * Ключ Gemini (AI_API_KEY) и строка подключения к Neon хранятся строго на сервере.
+ * Клиент взаимодействия с серверным API для обучения ИИ-разметки рекламных вставок.
+ * Ключ ИИ и строка подключения к базе данных хранятся строго на сервере.
  */
 final class AdAiClient {
 
