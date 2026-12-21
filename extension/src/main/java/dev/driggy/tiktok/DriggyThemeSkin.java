@@ -41,9 +41,9 @@ final class DriggyThemeSkin {
         this.page = page;
         this.dark = dark;
         this.card = normalizeSurfaceCard(card, dark);
-        this.text = dark ? 0xFFF3F5F7 : 0xFF161823;
-        this.mutedText = dark ? 0x99F3F5F7 : 0x99161823;
-        this.stroke = dark ? 0x22FFFFFF : 0x16000000;
+        this.text = dark ? 0xFFF2F3F5 : 0xFF161823;
+        this.mutedText = dark ? 0xFF8E9099 : 0xFF6B6D76;
+        this.stroke = dark ? 0xFF2B2C32 : 0xFFE5E6EB;
         this.marginPx = marginPx;
         this.radiusPx = radiusPx;
     }
@@ -52,7 +52,7 @@ final class DriggyThemeSkin {
         int solid = 0xFF000000 | candidate;
         float lum = luminance(solid);
         if (!dark && lum < 0.78f) return 0xFFFFFFFF;
-        if (dark && lum > 0.34f) return 0xFF1E2025;
+        if (dark && lum > 0.34f) return 0xFF1E1E1E;
         return solid;
     }
 
@@ -68,9 +68,9 @@ final class DriggyThemeSkin {
 
     static DriggyThemeSkin forPolarity(Context context, boolean dark) {
         float d = context != null ? context.getResources().getDisplayMetrics().density : 3f;
-        int pageColor = dark ? 0xFF0F1014 : 0xFFF5F5F5;
-        int cardColor = dark ? 0xFF1E2025 : 0xFFFFFFFF;
-        return new DriggyThemeSkin(pageColor, cardColor, dark, Math.round(16 * d), Math.round(14 * d));
+        int pageColor = dark ? 0xFF000000 : 0xFFF5F5F5;
+        int cardColor = dark ? 0xFF1E1E1E : 0xFFFFFFFF;
+        return new DriggyThemeSkin(pageColor, cardColor, dark, Math.round(16 * d), Math.round(12 * d));
     }
 
     static DriggyThemeSkin remembered(Context context) {
@@ -81,12 +81,12 @@ final class DriggyThemeSkin {
             if (sp != null && sp.contains("skin_dark")) {
                 boolean detectedDark = sp.getBoolean("skin_dark", systemDark);
                 float d = context.getResources().getDisplayMetrics().density;
-                int p = sp.getInt("skin_page", detectedDark ? 0xFF0F1014 : 0xFFF5F5F5);
-                int c = sp.getInt("skin_card", detectedDark ? 0xFF1E2025 : 0xFFFFFFFF);
+                int p = sp.getInt("skin_page", detectedDark ? 0xFF000000 : 0xFFF5F5F5);
+                int c = sp.getInt("skin_card", detectedDark ? 0xFF1E1E1E : 0xFFFFFFFF);
                 return new DriggyThemeSkin(
                         p, c, detectedDark,
                         sp.getInt("skin_margin", Math.round(16 * d)),
-                        sp.getInt("skin_radius", Math.round(14 * d))
+                        sp.getInt("skin_radius", Math.round(12 * d))
                 );
             }
         } catch (Throwable ignored) {
@@ -102,11 +102,11 @@ final class DriggyThemeSkin {
             float d = context.getResources().getDisplayMetrics().density;
             int pageColor = detectedBg != null
                     ? (0xFF000000 | detectedBg)
-                    : (dark ? 0xFF0F1014 : 0xFFF5F5F5);
-            int cardColor = dark ? 0xFF1E2025 : 0xFFFFFFFF;
-            int textColor = dark ? 0xFFF3F5F7 : 0xFF161823;
+                    : (dark ? 0xFF000000 : 0xFFF5F5F5);
+            int cardColor = dark ? 0xFF1E1E1E : 0xFFFFFFFF;
+            int textColor = dark ? 0xFFF2F3F5 : 0xFF161823;
             int margin = Math.round(16 * d);
-            int radius = Math.round(14 * d);
+            int radius = Math.round(12 * d);
 
             DriggyConfig.saveSkin(pageColor, cardColor, textColor, margin, radius);
             SharedPreferences sp = DriggyConfig.prefs();

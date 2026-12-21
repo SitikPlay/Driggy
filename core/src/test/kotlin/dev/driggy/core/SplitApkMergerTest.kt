@@ -107,13 +107,22 @@ class SplitApkMergerTest {
 
     @Test
     fun `version comparison handles newer and tested versions`() {
+        assertEquals("48.3.3", DriggyPatchEngine.TESTED_TIKTOK_VERSION)
+        assertEquals(
+            DriggyPatchEngine.VersionSupport.OFFICIALLY_TESTED,
+            DriggyPatchEngine.classifyVersion("48.3.3"),
+        )
         assertEquals(
             DriggyPatchEngine.VersionSupport.OFFICIALLY_TESTED,
             DriggyPatchEngine.classifyVersion("48.2.4"),
         )
         assertEquals(
             DriggyPatchEngine.VersionSupport.NEWER_UNTESTED,
-            DriggyPatchEngine.classifyVersion("49.0.0"),
+            DriggyPatchEngine.classifyVersion("48.3.4"),
+        )
+        assertEquals(
+            DriggyPatchEngine.VersionSupport.OLDER_UNTESTED,
+            DriggyPatchEngine.classifyVersion("48.3.2"),
         )
         assertEquals(
             DriggyPatchEngine.VersionSupport.OLDER_UNTESTED,

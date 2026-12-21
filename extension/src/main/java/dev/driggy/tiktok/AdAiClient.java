@@ -7,28 +7,71 @@
  */
 package dev.driggy.tiktok;
 
+import android.content.Context;
+import android.content.SharedPreferences;
 import android.util.Base64;
 import android.util.Log;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Клиент взаимодействия с серверным API для обучения ИИ-разметки рекламных вставок.
- * Ключ ИИ и строка подключения к базе данных хранятся строго на сервере.
+ * Клиент взаимодействия с серверным API для однократной проверки рекламы,
+ * голосового поиска на русском и оглавления видео.
+ * Секретные ключи и доступ к БД хранятся строго на сервере.
  */
 final class AdAiClient {
 
     private static final String TAG = "DriggyAdAI";
     private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
+    private static final String CHAPTERS_CATALOG_FILE = "driggy_chapters_catalog.json";
+    private static final String KEY_CHAPTERS_CAT_ETAG = "chapters_catalog_etag";
+    private static final String KEY_CHAPTERS_CAT_LAST_MS = "chapters_catalog_last_ms";
+    private static final long CHAPTERS_SYNC_MIN_INTERVAL_MS = 30L * 60_000L;
+
+    private static final Object CATALOG_LOCK = new Object();
+    private static volatile boolean catalogDiskLoaded;
+    private static volatile String catalogMode = "full";
+    private static volatile int catalogPrefixLen = 4;
+    private static volatile Set<String> catalogHashes = Collections.emptySet();
+
+    private static final class PrefixBucket {
+        final String etag;
+        final long fetchedAtMs;
+        final Set<String> hashes;
+
+        PrefixBucket(String etag, long fetchedAtMs, Set<String> hashes) {
+            this.etag = etag;
+            this.fetchedAtMs = fetchedAtMs;
+            this.hashes = hashes;
+        }
+    }
+
+    private static final Map<String, PrefixBucket> PREFIX_BUCKETS =
+            Collections.synchronizedMap(new LinkedHashMap<String, PrefixBucket>(64, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, PrefixBucket> eldest) {
+                    return size() > 64;
+                }
+            });
 
     static final class FrameSample {
         final long tsMs;
@@ -203,7 +246,7 @@ final class AdAiClient {
 
     static ReportResult submitClipSync(
             String awemeId,
-            String authorUid,
+            String ignoredAuthorUid,
             long startMs,
             long endMs,
             long durationMs,
@@ -212,21 +255,21 @@ final class AdAiClient {
     ) {
         if (DriggyConfig.apiBaseUrls().isEmpty()) {
             return new ReportResult(false, "", false, null, "", "", "", null, "",
-                    "Сервер разметки рекламы не настроен.");
+                    "Сервис проверки сейчас недоступен.");
         }
         if (awemeId == null || awemeId.trim().isEmpty()) {
             return new ReportResult(false, "", false, null, "", "", "", null, "",
-                    "Не удалось определить ID видео (aweme_id).");
+                    "Не удалось определить номер ролика.");
         }
 
         try {
             JSONObject body = new JSONObject();
             body.put("aweme_id", awemeId.trim());
-            body.put("author_uid", authorUid != null ? authorUid.trim() : "");
             body.put("start_ms", startMs);
             body.put("end_ms", endMs);
             body.put("duration_ms", Math.max(0L, durationMs));
             body.put("mime_type", (mimeType != null && !mimeType.isEmpty()) ? mimeType : "video/mp4");
+            body.put("save_to_dataset", DriggyConfig.adDatasetContribute());
             String b64 = (clipBytes != null && clipBytes.length > 0)
                     ? Base64.encodeToString(clipBytes, Base64.NO_WRAP)
                     : "";
@@ -244,7 +287,7 @@ final class AdAiClient {
             int code = res.code;
             String respText = res.body;
             if (!res.is2xx()) {
-                String msg = "Сервер ответил ошибкой HTTP " + code;
+                String msg = "Не удалось выполнить проверку, попробуйте позже";
                 try {
                     JSONObject errJson = new JSONObject(respText);
                     if (errJson.has("error")) msg = errJson.optString("error", msg);
@@ -283,12 +326,185 @@ final class AdAiClient {
         }
     }
 
+    /**
+     * Проверяет наличие оглавления у ролика строго локально по каталогу хешей
+     * (обновление каталога не чаще раза в 30 минут с ETag, без отправки каждого открытого номера ролика).
+     */
+    static boolean isVideoInChaptersCatalogBlocking(Context context, String awemeId) {
+        if (awemeId == null || awemeId.trim().isEmpty()) return false;
+        String sha = sha256Hex(awemeId.trim());
+        if (sha.isEmpty()) return false;
+
+        Context appCtx = context != null && context.getApplicationContext() != null
+                ? context.getApplicationContext()
+                : AppContext.get();
+        ensureCatalogSyncedBlocking(appCtx);
+
+        if ("prefix".equals(catalogMode)) {
+            int pLen = Math.max(4, Math.min(5, catalogPrefixLen));
+            String prefix = sha.length() >= pLen ? sha.substring(0, pLen) : sha;
+            PrefixBucket bucket = PREFIX_BUCKETS.get(prefix);
+            long now = System.currentTimeMillis();
+            if (bucket == null || (now - bucket.fetchedAtMs) >= CHAPTERS_SYNC_MIN_INTERVAL_MS) {
+                bucket = fetchChaptersPrefixBucketBlocking(appCtx, prefix, bucket);
+                if (bucket != null) {
+                    PREFIX_BUCKETS.put(prefix, bucket);
+                }
+            }
+            return bucket != null && bucket.hashes.contains(sha);
+        }
+        return catalogHashes.contains(sha);
+    }
+
+    static void recordLocalChapterPresence(String awemeId) {
+        if (awemeId == null || awemeId.trim().isEmpty()) return;
+        String sha = sha256Hex(awemeId.trim());
+        if (sha.isEmpty()) return;
+        synchronized (CATALOG_LOCK) {
+            Set<String> next = new HashSet<String>(catalogHashes);
+            next.add(sha);
+            catalogHashes = Collections.unmodifiableSet(next);
+        }
+    }
+
+    private static void ensureCatalogSyncedBlocking(Context appCtx) {
+        if (appCtx == null) return;
+        synchronized (CATALOG_LOCK) {
+            if (!catalogDiskLoaded) {
+                catalogDiskLoaded = true;
+                loadCatalogFromDiskLocked(appCtx);
+            }
+            SharedPreferences sp = DriggyConfig.prefs();
+            long now = System.currentTimeMillis();
+            long lastMs = sp != null ? sp.getLong(KEY_CHAPTERS_CAT_LAST_MS, 0L) : 0L;
+            if (lastMs > 0L && (now - lastMs) < CHAPTERS_SYNC_MIN_INTERVAL_MS) {
+                return;
+            }
+            if (DriggyConfig.apiBaseUrls().isEmpty()) {
+                return;
+            }
+            String prevEtag = sp != null ? sp.getString(KEY_CHAPTERS_CAT_ETAG, "") : "";
+            try {
+                BadgeSyncClient.HttpResult res = BadgeSyncClient.executeGetWithFailover(
+                        appCtx,
+                        "/v1/videos/chapters/catalog",
+                        prevEtag,
+                        null,
+                        6000,
+                        9000
+                );
+                if (sp != null) {
+                    sp.edit().putLong(KEY_CHAPTERS_CAT_LAST_MS, System.currentTimeMillis()).apply();
+                }
+                if (res.code == 304) {
+                    return;
+                }
+                if (res.is2xx() && !res.body.isEmpty() && res.body.trim().startsWith("{")) {
+                    parseAndApplyCatalogJsonLocked(res.body);
+                    saveCatalogToDiskLocked(appCtx, res.body);
+                    if (sp != null && res.etag != null && !res.etag.trim().isEmpty()) {
+                        sp.edit().putString(KEY_CHAPTERS_CAT_ETAG, res.etag.trim()).apply();
+                    }
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "Не удалось обновить список оглавлений", t);
+            }
+        }
+    }
+
+    private static PrefixBucket fetchChaptersPrefixBucketBlocking(Context appCtx, String prefix, PrefixBucket existing) {
+        if (appCtx == null || DriggyConfig.apiBaseUrls().isEmpty()) return existing;
+        try {
+            BadgeSyncClient.HttpResult res = BadgeSyncClient.executeGetWithFailover(
+                    appCtx,
+                    "/v1/videos/chapters/prefix?p=" + URLEncoder.encode(prefix, "UTF-8"),
+                    existing != null ? existing.etag : null,
+                    null,
+                    6000,
+                    9000
+            );
+            long now = System.currentTimeMillis();
+            if (res.code == 304 && existing != null) {
+                return new PrefixBucket(existing.etag, now, existing.hashes);
+            }
+            if (res.is2xx() && !res.body.isEmpty()) {
+                JSONObject json = new JSONObject(res.body);
+                Set<String> hashes = parseHashSet(json.optJSONArray("hashes"));
+                return new PrefixBucket(res.etag, now, hashes);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Не удалось загрузить префикс оглавлений", t);
+        }
+        return existing;
+    }
+
+    private static void parseAndApplyCatalogJsonLocked(String rawJson) throws Exception {
+        JSONObject json = new JSONObject(rawJson);
+        String mode = json.optString("mode", "full").trim().toLowerCase(Locale.ROOT);
+        int pLen = json.optInt("prefix_len", 4);
+        catalogMode = "prefix".equals(mode) ? "prefix" : "full";
+        catalogPrefixLen = Math.max(4, Math.min(5, pLen));
+        catalogHashes = parseHashSet(json.optJSONArray("hashes"));
+    }
+
+    private static Set<String> parseHashSet(JSONArray arr) {
+        if (arr == null || arr.length() == 0) return Collections.emptySet();
+        Set<String> set = new HashSet<String>(arr.length());
+        for (int i = 0; i < arr.length(); i++) {
+            String h = arr.optString(i, "").trim().toLowerCase(Locale.ROOT);
+            if (!h.isEmpty()) set.add(h);
+        }
+        return Collections.unmodifiableSet(set);
+    }
+
+    private static void loadCatalogFromDiskLocked(Context appCtx) {
+        File file = new File(appCtx.getFilesDir(), CHAPTERS_CATALOG_FILE);
+        if (!file.isFile()) return;
+        try (FileInputStream fis = new FileInputStream(file)) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = fis.read(buf)) >= 0) out.write(buf, 0, n);
+            parseAndApplyCatalogJsonLocked(new String(out.toByteArray(), StandardCharsets.UTF_8));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void saveCatalogToDiskLocked(Context appCtx, String body) {
+        File target = new File(appCtx.getFilesDir(), CHAPTERS_CATALOG_FILE);
+        File tmp = new File(appCtx.getFilesDir(), CHAPTERS_CATALOG_FILE + ".tmp");
+        try (FileOutputStream fos = new FileOutputStream(tmp)) {
+            fos.write(body.getBytes(StandardCharsets.UTF_8));
+            fos.flush();
+        } catch (Throwable ignored) {
+            return;
+        }
+        if (target.exists()) target.delete();
+        //noinspection ResultOfMethodCallIgnored
+        tmp.renameTo(target);
+    }
+
+    private static String sha256Hex(String raw) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(raw.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(digest.length * 2);
+            for (byte b : digest) {
+                sb.append(Character.forDigit((b >>> 4) & 0xF, 16));
+                sb.append(Character.forDigit(b & 0xF, 16));
+            }
+            return sb.toString();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
     static ChaptersResult fetchChaptersSync(String awemeId) {
         if (awemeId == null || awemeId.trim().isEmpty()) {
-            return new ChaptersResult(false, 0, Collections.<VideoChapter>emptyList(), "", "Не указан ID видео");
+            return new ChaptersResult(false, 0, Collections.<VideoChapter>emptyList(), "", "Не указан номер ролика");
         }
         if (DriggyConfig.apiBaseUrls().isEmpty()) {
-            return new ChaptersResult(false, 0, Collections.<VideoChapter>emptyList(), "", "Сервер недоступен");
+            return new ChaptersResult(false, 0, Collections.<VideoChapter>emptyList(), "", "Сервис временно недоступен");
         }
         try {
             String q = URLEncoder.encode(awemeId.trim(), "UTF-8");
@@ -306,10 +522,10 @@ final class AdAiClient {
                 List<VideoChapter> chapters = parseChaptersArray(json.optJSONArray("chapters"));
                 return new ChaptersResult(true, code, chapters, json.optString("model", ""), "");
             }
-            return new ChaptersResult(false, code, Collections.<VideoChapter>emptyList(), "", "HTTP " + code);
+            return new ChaptersResult(false, code, Collections.<VideoChapter>emptyList(), "", "Не удалось загрузить части");
         } catch (Throwable t) {
             Log.w(TAG, "Ошибка загрузки частей видео", t);
-            return new ChaptersResult(false, 0, Collections.<VideoChapter>emptyList(), "", "Ошибка сети при загрузке частей");
+            return new ChaptersResult(false, 0, Collections.<VideoChapter>emptyList(), "", "Нет связи при загрузке частей");
         }
     }
 
@@ -321,10 +537,10 @@ final class AdAiClient {
             List<FrameSample> frames
     ) {
         if (uid == null || uid.trim().isEmpty()) {
-            return new ChaptersResult(false, 0, Collections.<VideoChapter>emptyList(), "", "Требуется UID тестера");
+            return new ChaptersResult(false, 0, Collections.<VideoChapter>emptyList(), "", "Требуется номер аккаунта тестера");
         }
         if (awemeId == null || awemeId.trim().isEmpty() || frames == null || frames.isEmpty()) {
-            return new ChaptersResult(false, 0, Collections.<VideoChapter>emptyList(), "", "Не удалось извлечь кадры видео");
+            return new ChaptersResult(false, 0, Collections.<VideoChapter>emptyList(), "", "Не удалось подготовить кадры ролика");
         }
         try {
             JSONObject body = new JSONObject();
@@ -341,10 +557,14 @@ final class AdAiClient {
                 frameArr.put(fObj);
             }
             body.put("frames", frameArr);
-            return postChaptersJson(body);
+            ChaptersResult res = postChaptersJson(body);
+            if (res.ok && !res.chapters.isEmpty()) {
+                recordLocalChapterPresence(awemeId);
+            }
+            return res;
         } catch (Throwable t) {
             Log.w(TAG, "Ошибка подготовки кадров для ИИ-глав", t);
-            return new ChaptersResult(false, 0, Collections.<VideoChapter>emptyList(), "", "Ошибка подготовки запроса");
+            return new ChaptersResult(false, 0, Collections.<VideoChapter>emptyList(), "", "Не удалось подготовить данные");
         }
     }
 
@@ -355,10 +575,10 @@ final class AdAiClient {
             List<VideoChapter> chapters
     ) {
         if (uid == null || uid.trim().isEmpty()) {
-            return new ChaptersResult(false, 0, Collections.<VideoChapter>emptyList(), "", "Требуется UID тестера");
+            return new ChaptersResult(false, 0, Collections.<VideoChapter>emptyList(), "", "Требуется номер аккаунта тестера");
         }
         if (awemeId == null || awemeId.trim().isEmpty()) {
-            return new ChaptersResult(false, 0, Collections.<VideoChapter>emptyList(), "", "Не указан ID видео");
+            return new ChaptersResult(false, 0, Collections.<VideoChapter>emptyList(), "", "Не указан номер ролика");
         }
         try {
             JSONObject body = new JSONObject();
@@ -378,10 +598,14 @@ final class AdAiClient {
                 }
             }
             body.put("chapters", arr);
-            return postChaptersJson(body);
+            ChaptersResult res = postChaptersJson(body);
+            if (res.ok && !res.chapters.isEmpty()) {
+                recordLocalChapterPresence(awemeId);
+            }
+            return res;
         } catch (Throwable t) {
             Log.w(TAG, "Ошибка сохранения частей видео", t);
-            return new ChaptersResult(false, 0, Collections.<VideoChapter>emptyList(), "", "Ошибка сохранения");
+            return new ChaptersResult(false, 0, Collections.<VideoChapter>emptyList(), "", "Не удалось сохранить изменения");
         }
     }
 
@@ -406,7 +630,7 @@ final class AdAiClient {
                 List<VideoChapter> chapters = parseChaptersArray(json.optJSONArray("chapters"));
                 return new ChaptersResult(true, code, chapters, json.optString("model", ""), "");
             }
-            String err = "Сервер ответил ошибкой HTTP " + code;
+            String err = "Сервис временно недоступен";
             try {
                 JSONObject errObj = new JSONObject(respText);
                 if (errObj.has("error")) err = errObj.optString("error", err);
@@ -415,7 +639,7 @@ final class AdAiClient {
             return new ChaptersResult(false, code, Collections.<VideoChapter>emptyList(), "", err);
         } catch (Throwable t) {
             Log.w(TAG, "Ошибка запроса ИИ-глав", t);
-            return new ChaptersResult(false, 0, Collections.<VideoChapter>emptyList(), "", "Нет связи с сервером ИИ — проверьте интернет");
+            return new ChaptersResult(false, 0, Collections.<VideoChapter>emptyList(), "", "Нет связи с сервером — проверьте интернет");
         }
     }
 
@@ -468,7 +692,7 @@ final class AdAiClient {
                         ""
                 );
             }
-            String err = "Сервер ответил ошибкой HTTP " + code;
+            String err = "Сервис распознавания временно недоступен";
             try {
                 JSONObject errObj = new JSONObject(respText);
                 if (errObj.has("error")) err = errObj.optString("error", err);

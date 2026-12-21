@@ -252,3 +252,43 @@ test("relay forwards GET and POST /v1/badges/prefs to upstream", async () => {
   assert.equal(seen[1].url, "https://example.invalid/v1/badges/prefs");
   assert.equal(JSON.parse(seen[1].body).primary_badge_id, "tester");
 });
+
+test("relay forwards shared secret, client ip, chapters catalog/prefix, data/delete and retry-after", async () => {
+  const seen = [];
+  const req1 = Readable.from([]);
+  req1.url = "/v1/videos/chapters/catalog";
+  req1.method = "GET";
+  req1.headers = { "x-forwarded-for": "9.8.7.6, 1.1.1.1" };
+  const res1 = makeMockRes();
+  await forwardNodeHttp(req1, res1, {
+    upstreamUrl: "https://example.invalid",
+    relaySecret: "secret-relay-token",
+    fetchImpl: async (url, init) => {
+      seen.push({ url, headers: init.headers });
+      return new Response(JSON.stringify({ error: "slow down" }), {
+        status: 429,
+        headers: { "retry-after": "120" },
+      });
+    },
+  });
+  assert.equal(res1.statusCode, 429);
+  assert.equal(res1.getHeader("retry-after"), "120");
+  assert.equal(seen[0].headers["x-driggy-relay-secret"], "secret-relay-token");
+  assert.equal(seen[0].headers["x-driggy-client-ip"], "9.8.7.6");
+
+  const req2 = Readable.from([Buffer.from(JSON.stringify({ uid: "7703223534797898774" }))]);
+  req2.url = "/v1/badges/data/delete";
+  req2.method = "POST";
+  req2.headers = { "content-type": "application/json" };
+  const res2 = makeMockRes();
+  await forwardNodeHttp(req2, res2, {
+    upstreamUrl: "https://example.invalid",
+    relaySecret: "secret-relay-token",
+    fetchImpl: async (url) => {
+      seen.push({ url });
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    },
+  });
+  assert.equal(res2.statusCode, 200);
+  assert.equal(seen[1].url, "https://example.invalid/v1/badges/data/delete");
+});

@@ -28,13 +28,12 @@ function makeMemoryDeps(opts = {}) {
   const owners = [{ uid: "7703223534797898774", badge_id: "tester" }];
   const badgePrefs = new Map();
   const adSamples = [];
-  const uploadedClips = new Map();
+  const chapters = new Map();
+  const rateLimits = new Map();
 
   const deps = {
     env: opts.env || { AI_API_KEY: "AQ.fake-key", ADMIN_SECRET: "very-strong-admin-secret-value" },
-    uploadClip: async (key, bytes) => {
-      uploadedClips.set(key, Buffer.from(bytes));
-    },
+    chapterPrefixThreshold: opts.chapterPrefixThreshold,
     analyzeWithAi: async () => ({
       model: "gemini-2.5-flash",
       is_ad: true,
@@ -87,13 +86,106 @@ function makeMemoryDeps(opts = {}) {
       }
       if (q.startsWith("DELETE FROM user_badges")) {
         const uid = String(params[0] || "").trim();
-        const badgeId = String(params[1] || "").trim();
+        const badgeId = params.length > 1 ? String(params[1] || "").trim() : "early_user";
+        const deleted = [];
         for (let i = owners.length - 1; i >= 0; i--) {
           if (owners[i].uid === uid && owners[i].badge_id === badgeId) {
             owners.splice(i, 1);
+            deleted.push({ badge_id: badgeId });
           }
         }
+        return { rows: deleted };
+      }
+      if (q.startsWith("DELETE FROM user_badge_prefs")) {
+        const uid = String(params[0] || "").trim();
+        const had = badgePrefs.delete(uid);
+        return { rows: had ? [{ uid }] : [] };
+      }
+      if (q.startsWith("UPDATE video_chapters SET updated_by_sha256 = ''")) {
+        const h = String(params[0] || "");
+        for (const ch of chapters.values()) {
+          if (ch.updated_by_sha256 === h) ch.updated_by_sha256 = "";
+        }
         return { rows: [] };
+      }
+      if (q.startsWith("INSERT INTO video_chapters")) {
+        const awemeId = String(params[0] || "");
+        const row = {
+          aweme_id: awemeId,
+          duration_ms: Number(params[1] || 0),
+          chapters: JSON.parse(String(params[2] || "[]")),
+          updated_by_sha256: String(params[3] || ""),
+          ai_model: String(params[4] || ""),
+          updated_at: "2026-12-19T12:00:00Z",
+        };
+        chapters.set(awemeId, row);
+        return { rows: [] };
+      }
+      if (q.includes("FROM video_chapters")) {
+        if (q.includes("WHERE aweme_id = $1")) {
+          const row = chapters.get(String(params[0] || ""));
+          return { rows: row ? [row] : [] };
+        }
+        if (q.includes("LIKE ($1 || '%')")) {
+          const prefix = String(params[0] || "").toLowerCase();
+          const rows = [];
+          for (const row of chapters.values()) {
+            const h = sha256Hex(row.aweme_id);
+            if (Array.isArray(row.chapters) && row.chapters.length > 0 && h.startsWith(prefix)) {
+              rows.push({ aweme_id: row.aweme_id, aweme_sha256: h });
+            }
+          }
+          return { rows };
+        }
+        return {
+          rows: Array.from(chapters.values())
+            .filter((r) => Array.isArray(r.chapters) && r.chapters.length > 0)
+            .sort((a, b) => a.aweme_id.localeCompare(b.aweme_id)),
+        };
+      }
+      if (q.includes("FROM api_rate_limits") && q.includes("blocked_until >")) {
+        const key = String(params[0] || "");
+        const nowMs = Date.parse(String(params[1] || "")) || Date.now();
+        const entry = rateLimits.get(key);
+        if (entry && entry.blocked_until_ms > nowMs) {
+          return { rows: [{ blocked_until_ms: entry.blocked_until_ms }] };
+        }
+        return { rows: [] };
+      }
+      if (q.startsWith("DELETE FROM api_rate_limits")) {
+        rateLimits.delete(String(params[0] || ""));
+        return { rows: [] };
+      }
+      if (q.startsWith("INSERT INTO api_rate_limits")) {
+        const key = String(params[0] || "");
+        const nowMs = Date.parse(String(params[1] || "")) || Date.now();
+        const windowMs = Number(params[2] || 60_000);
+        const maxHits = Number(params[3] || 1);
+        const blockMs = Number(params[4] || 0);
+        let entry = rateLimits.get(key);
+        if (!entry) {
+          entry = {
+            window_start_ms: nowMs,
+            hit_count: 1,
+            blocked_until_ms: maxHits <= 0 && blockMs > 0 ? nowMs + blockMs : 0,
+          };
+        } else if (entry.blocked_until_ms > nowMs) {
+          entry.hit_count++;
+        } else if (
+          (entry.blocked_until_ms > 0 && entry.blocked_until_ms <= nowMs) ||
+          entry.window_start_ms + windowMs <= nowMs
+        ) {
+          entry.window_start_ms = nowMs;
+          entry.hit_count = 1;
+          entry.blocked_until_ms = 0;
+        } else {
+          entry.hit_count++;
+          if (entry.hit_count > maxHits && blockMs > 0) {
+            entry.blocked_until_ms = nowMs + blockMs;
+          }
+        }
+        rateLimits.set(key, entry);
+        return { rows: [entry] };
       }
       if (q.includes("FROM user_badge_prefs")) {
         if (q.includes("WHERE uid = $1")) {
@@ -130,14 +222,16 @@ function makeMemoryDeps(opts = {}) {
         adSamples.push({
           id,
           aweme_id: params[0],
-          start_ms: params[2],
-          end_ms: params[3],
-          clip_key: params[5],
-          is_ad: params[8],
-          ad_type: params[9],
-          brand: params[10],
-          summary: params[11],
-          confidence: params[12],
+          author_uid: "",
+          start_ms: params[1],
+          end_ms: params[2],
+          clip_key: "",
+          clip_bytes: 0,
+          is_ad: params[5],
+          ad_type: params[6],
+          brand: params[7],
+          summary: params[8],
+          confidence: params[9],
         });
         return { rows: [{ id }] };
       }
@@ -149,7 +243,7 @@ function makeMemoryDeps(opts = {}) {
     },
   };
 
-  return { deps, adSamples, uploadedClips };
+  return { deps, adSamples, chapters, owners, badgePrefs };
 }
 
 test("badges snapshot returns sha256 hashes with ETag and 304", async () => {
@@ -169,32 +263,66 @@ test("badges snapshot returns sha256 hashes with ETag and 304", async () => {
   assert.equal(res2.status, 304);
 });
 
-test("ads report uploads clip to storage, analyzes via Gemini, and persists to ad_samples", async () => {
-  const { deps, adSamples, uploadedClips } = makeMemoryDeps();
+test("ads report never saves video clips or author_uid, and only persists metadata when opted in", async () => {
+  const { deps, adSamples } = makeMemoryDeps();
   const fakeMp4 = Buffer.from("00000018667479706d703432", "hex");
-  const req = new Request("https://fn.example/v1/ads/report", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      aweme_id: "744000111222333",
-      author_uid: "998877",
-      start_ms: 2000,
-      end_ms: 9500,
-      duration_ms: 15000,
-      video_base64: fakeMp4.toString("base64"),
-      mime_type: "video/mp4",
-    }),
-  });
 
-  const res = await handleRequest(req, deps);
+  // 1) Без save_to_dataset — однократная проверка ИИ без записи в БД
+  const oneShotRes = await handleRequest(
+    new Request("https://fn.example/v1/ads/report", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        aweme_id: "744000111222333",
+        author_uid: "998877",
+        start_ms: 2000,
+        end_ms: 9500,
+        duration_ms: 15000,
+        video_base64: fakeMp4.toString("base64"),
+        mime_type: "video/mp4",
+      }),
+    }),
+    deps,
+  );
+  assert.equal(oneShotRes.status, 200);
+  const oneShotJson = await oneShotRes.json();
+  assert.equal(oneShotJson.ok, true);
+  assert.equal(oneShotJson.clip_saved, false);
+  assert.equal(oneShotJson.saved_metadata, false);
+  assert.equal(oneShotJson.ai.is_ad, true);
+  assert.equal(adSamples.length, 0);
+
+  // 2) С save_to_dataset: true — сохраняются только метаданные (без клипа и без author_uid)
+  const res = await handleRequest(
+    new Request("https://fn.example/v1/ads/report", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        aweme_id: "744000111222333",
+        author_uid: "998877",
+        start_ms: 2000,
+        end_ms: 9500,
+        duration_ms: 15000,
+        save_to_dataset: true,
+        video_base64: fakeMp4.toString("base64"),
+        mime_type: "video/mp4",
+      }),
+    }),
+    deps,
+  );
+
   assert.equal(res.status, 200);
   const json = await res.json();
   assert.equal(json.ok, true);
-  assert.equal(json.clip_saved, true);
+  assert.equal(json.clip_saved, false);
+  assert.equal(json.clip_bytes, 0);
+  assert.equal(json.saved_metadata, true);
   assert.equal(json.ai.is_ad, true);
   assert.equal(json.ai.brand, "AcmeShop");
-  assert.equal(uploadedClips.size, 1);
   assert.equal(adSamples.length, 1);
+  assert.equal(adSamples[0].author_uid, "");
+  assert.equal(adSamples[0].clip_key, "");
+  assert.equal(adSamples[0].clip_bytes, 0);
 
   const segRes = await handleRequest(
     new Request("https://fn.example/v1/ads/segments?aweme_id=744000111222333"),
@@ -315,12 +443,12 @@ test("ads auto-analyze calls AI once on timestamped frames and caches negative/p
       if (sql.includes("INSERT INTO ad_samples")) {
         rows.push({
           aweme_id: params[0],
-          start_ms: params[2],
-          end_ms: params[3],
-          ad_type: params[7],
-          brand: params[8],
-          summary: params[9],
-          confidence: params[10],
+          start_ms: params[1],
+          end_ms: params[2],
+          ad_type: params[5],
+          brand: params[6],
+          summary: params[7],
+          confidence: params[8],
           is_ad: true,
         });
         return { rows: [] };
@@ -332,6 +460,7 @@ test("ads auto-analyze calls AI once on timestamped frames and caches negative/p
   const payload = JSON.stringify({
     aweme_id: "744000999888777",
     duration_ms: 20000,
+    save_to_dataset: true,
     caption: "Обзор",
     frames: [{ ts_ms: 5000, image_base64: "/9j/4AAQSkZJRg==" }],
   });
@@ -627,4 +756,186 @@ test("badge display prefs persist per UID on server and appear hashed in snapsho
   assert.equal(prefRes.status, 200);
   const prefJson = await prefRes.json();
   assert.deepEqual(prefJson.prefs[expectedHash], postJson.prefs);
+});
+
+test("relay shared secret rejects direct calls and allows relay calls", async () => {
+  const { deps } = makeMemoryDeps({
+    env: {
+      AI_API_KEY: "AQ.fake-key",
+      ADMIN_SECRET: "very-strong-admin-secret-value",
+      RELAY_SHARED_SECRET: "shared-proxy-secret-xyz",
+    },
+  });
+
+  const directRes = await handleRequest(new Request("https://fn.example/health"), deps);
+  assert.equal(directRes.status, 403);
+
+  const wrongRes = await handleRequest(
+    new Request("https://fn.example/health", { headers: { "x-driggy-relay-secret": "wrong" } }),
+    deps,
+  );
+  assert.equal(wrongRes.status, 403);
+
+  const okRes = await handleRequest(
+    new Request("https://fn.example/health", { headers: { "x-driggy-relay-secret": "shared-proxy-secret-xyz" } }),
+    deps,
+  );
+  assert.equal(okRes.status, 200);
+});
+
+test("rate limits lock out admin brute-force and throttle voice/ads/chapters", async () => {
+  const { deps } = makeMemoryDeps();
+  const baseMs = 1_800_000_000_000;
+  deps.nowMs = () => baseMs;
+
+  for (let i = 0; i < 4; i++) {
+    const r = await handleRequest(
+      new Request("https://fn.example/v1/admin/badges/owners", {
+        headers: { Authorization: "Bearer wrong-pass", "x-driggy-client-ip": "1.2.3.4" },
+      }),
+      deps,
+    );
+    assert.equal(r.status, 401);
+  }
+  const locked = await handleRequest(
+    new Request("https://fn.example/v1/admin/badges/owners", {
+      headers: { Authorization: "Bearer wrong-pass", "x-driggy-client-ip": "1.2.3.4" },
+    }),
+    deps,
+  );
+  assert.equal(locked.status, 429);
+  assert.ok(Number(locked.headers.get("Retry-After")) > 0);
+
+  // Даже верный пароль с заблокированного IP временно отклонён до истечения 15 минут
+  const blockedValid = await handleRequest(
+    new Request("https://fn.example/v1/admin/badges/owners", {
+      headers: { Authorization: "Bearer very-strong-admin-secret-value", "x-driggy-client-ip": "1.2.3.4" },
+    }),
+    deps,
+  );
+  assert.equal(blockedValid.status, 429);
+
+  // После истечения 15 минут вход снова разрешён
+  deps.nowMs = () => baseMs + 16 * 60_000;
+  const unlocked = await handleRequest(
+    new Request("https://fn.example/v1/admin/badges/owners", {
+      headers: { Authorization: "Bearer very-strong-admin-secret-value", "x-driggy-client-ip": "1.2.3.4" },
+    }),
+    deps,
+  );
+  assert.equal(unlocked.status, 200);
+
+  // Голосовой поиск ограничен 20 запросами в час
+  const audioPayload = JSON.stringify({ audio_base64: Buffer.alloc(256, 5).toString("base64"), mime_type: "audio/mp4" });
+  for (let i = 0; i < 20; i++) {
+    const r = await handleRequest(
+      new Request("https://fn.example/v1/voice/transcribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-driggy-client-ip": "5.6.7.8" },
+        body: audioPayload,
+      }),
+      deps,
+    );
+    assert.equal(r.status, 200);
+  }
+  const voiceBlocked = await handleRequest(
+    new Request("https://fn.example/v1/voice/transcribe", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-driggy-client-ip": "5.6.7.8" },
+      body: audioPayload,
+    }),
+    deps,
+  );
+  assert.equal(voiceBlocked.status, 429);
+});
+
+test("video chapters catalog returns full hash list or prefix mode with ETag and 304", async () => {
+  const { deps, chapters } = makeMemoryDeps({ chapterPrefixThreshold: 1 });
+  chapters.set("744000123", {
+    aweme_id: "744000123",
+    duration_ms: 30000,
+    chapters: [{ start_ms: 0, end_ms: 15000, title: "Вступление" }],
+    updated_by_sha256: "",
+  });
+
+  // 1 ролик <= threshold (1): полный список хешей + ETag/304
+  const fullRes = await handleRequest(new Request("https://fn.example/v1/videos/chapters/catalog"), deps);
+  assert.equal(fullRes.status, 200);
+  const etag = fullRes.headers.get("ETag");
+  assert.ok(etag);
+  const fullJson = await fullRes.json();
+  assert.equal(fullJson.mode, "full");
+  assert.deepEqual(fullJson.hashes, [sha256Hex("744000123")]);
+
+  const notMod = await handleRequest(
+    new Request("https://fn.example/v1/videos/chapters/catalog", { headers: { "If-None-Match": etag } }),
+    deps,
+  );
+  assert.equal(notMod.status, 304);
+
+  // Добавляем второй ролик -> > threshold: включается режим префиксов + запрос по префиксу
+  chapters.set("744000999", {
+    aweme_id: "744000999",
+    duration_ms: 25000,
+    chapters: [{ start_ms: 0, end_ms: 10000, title: "Часть 1" }],
+    updated_by_sha256: "",
+  });
+  const prefixModeRes = await handleRequest(new Request("https://fn.example/v1/videos/chapters/catalog"), deps);
+  const prefixModeJson = await prefixModeRes.json();
+  assert.equal(prefixModeJson.mode, "prefix");
+  assert.equal(prefixModeJson.prefix_len, 4);
+  assert.deepEqual(prefixModeJson.hashes, []);
+
+  const targetHash = sha256Hex("744000999");
+  const prefRes = await handleRequest(
+    new Request(`https://fn.example/v1/videos/chapters/prefix?p=${targetHash.slice(0, 4)}`),
+    deps,
+  );
+  assert.equal(prefRes.status, 200);
+  const prefJson = await prefRes.json();
+  assert.ok(prefJson.hashes.includes(targetHash));
+});
+
+test("POST /v1/badges/data/delete clears prefs, early_user badge and chapter attribution", async () => {
+  const { deps, chapters } = makeMemoryDeps();
+  const uid = "7703223534797898774";
+  chapters.set("744000123", {
+    aweme_id: "744000123",
+    duration_ms: 20000,
+    chapters: [{ start_ms: 0, end_ms: 10000, title: "Глава" }],
+    updated_by_sha256: sha256Hex(uid),
+  });
+  deps.nowMs = () => EARLY_USER_PROMO_DEADLINE_MS - 10_000;
+
+  await handleRequest(
+    new Request("https://fn.example/v1/badges/early-user", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ uid }),
+    }),
+    deps,
+  );
+  await handleRequest(
+    new Request("https://fn.example/v1/badges/prefs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ uid, badges_enabled: true, primary_badge_id: "tester" }),
+    }),
+    deps,
+  );
+
+  const delRes = await handleRequest(
+    new Request("https://fn.example/v1/badges/data/delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ uid }),
+    }),
+    deps,
+  );
+  assert.equal(delRes.status, 200);
+  const delJson = await delRes.json();
+  assert.equal(delJson.ok, true);
+  assert.equal(delJson.deleted_prefs, 1);
+  assert.equal(delJson.deleted_early_user, 1);
+  assert.equal(chapters.get("744000123").updated_by_sha256, "");
 });

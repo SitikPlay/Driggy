@@ -73,6 +73,35 @@ public final class VoiceSearchHook {
         if (host == null || host.isFinishing() || host.isDestroyed()) {
             return false;
         }
+        if (!DriggyConfig.consentVoiceSearch()) {
+            new Handler(Looper.getMainLooper()).post(new Runnable() {
+                @Override
+                public void run() {
+                    if (host.isFinishing() || host.isDestroyed()) return;
+                    DriggyUiTheme.showConsentDialog(
+                            host,
+                            DriggyUiTheme.IconKind.MIC,
+                            "Голосовой поиск на русском",
+                            "Запись вашего голоса (до 12 секунд) отправляется через сервер Driggy в сервис Google для распознавания речи. На сервере Driggy запись не сохраняется",
+                            new Runnable() {
+                                @Override
+                                public void run() {
+                                    DriggyConfig.setConsent(DriggyConfig.KEY_CONSENT_VOICE_SEARCH, true);
+                                    onStartVoiceSearch(activityObj, fragmentObj, callbackObj, source);
+                                }
+                            },
+                            new Runnable() {
+                                @Override
+                                public void run() {
+                                    DriggyConfig.setBool(DriggyConfig.KEY_RUSSIAN_VOICE_SEARCH, false);
+                                    DriggyUiTheme.showSnackbar(host, "Обычный голосовой поиск включён. Нажмите значок микрофона ещё раз.");
+                                }
+                            }
+                    );
+                }
+            });
+            return true;
+        }
         if (Build.VERSION.SDK_INT >= 23
                 && host.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             try {
@@ -80,10 +109,9 @@ public final class VoiceSearchHook {
             } catch (Throwable t) {
                 Log.w(TAG, "Не удалось запросить разрешение RECORD_AUDIO", t);
             }
-            DriggyMd3.showOverlaySnackbar(
+            DriggyUiTheme.showSnackbar(
                     host,
-                    "Разрешите доступ к микрофону и снова нажмите голосовой поиск",
-                    null, null
+                    "Разрешите доступ к микрофону и снова нажмите голосовой поиск"
             );
             return true;
         }
@@ -110,7 +138,7 @@ public final class VoiceSearchHook {
             final Object fragmentObj,
             final Object callbackObj
     ) {
-        final DriggyMd3.Palette m3 = DriggyMd3.currentPalette(host);
+        final DriggyUiTheme.Spec spec = DriggyUiTheme.resolve(host);
         final Handler ui = new Handler(Looper.getMainLooper());
         final File outFile = new File(host.getCacheDir(), "driggy_voice_query.m4a");
 
@@ -119,28 +147,29 @@ public final class VoiceSearchHook {
         body.setGravity(Gravity.CENTER_HORIZONTAL);
         body.setPadding(0, dp(host, 4), 0, dp(host, 4));
 
-        final DriggyMd3.ShapeView micEmblem = new DriggyMd3.ShapeView(
+        final View micEmblem = DriggyUiTheme.makeIconBadge(
                 host,
-                m3.expressive ? DriggyMd3.ShapeKind.SCALLOP : DriggyMd3.ShapeKind.SQUIRCLE,
-                m3.primaryContainer,
-                m3.primary,
-                DriggyMd3.GlyphKind.MIC,
-                m3.onPrimaryContainer
+                spec,
+                DriggyUiTheme.IconKind.MIC,
+                spec.primaryContainer,
+                spec.onPrimaryContainer,
+                spec.standard ? 56 : 76
         );
-        LinearLayout.LayoutParams emLp = new LinearLayout.LayoutParams(dp(host, 88), dp(host, 88));
+        LinearLayout.LayoutParams emLp = new LinearLayout.LayoutParams(
+                dp(host, spec.standard ? 56 : 76), dp(host, spec.standard ? 56 : 76));
         emLp.bottomMargin = dp(host, 14);
         body.addView(micEmblem, emLp);
 
         final TextView statusTv = new TextView(host);
         statusTv.setText("Слушаю... говорите по-русски");
-        statusTv.setTextColor(m3.onSurface);
+        statusTv.setTextColor(spec.text);
         statusTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
         statusTv.setGravity(Gravity.CENTER_HORIZONTAL);
         body.addView(statusTv);
 
         final TextView timerTv = new TextView(host);
-        timerTv.setText("0.0 / 12.0 с");
-        timerTv.setTextColor(m3.onSurfaceVariant);
+        timerTv.setText("0.0 / 12.0 сек");
+        timerTv.setTextColor(spec.mutedText);
         timerTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         timerTv.setPadding(0, dp(host, 4), 0, dp(host, 12));
         body.addView(timerTv);
@@ -157,16 +186,16 @@ public final class VoiceSearchHook {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         actLp.topMargin = dp(host, 4);
 
-        final TextView cancelBtn = DriggyMd3.makeTonalButton(host, m3, "Отмена", null);
+        final TextView cancelBtn = DriggyUiTheme.makeTonalButton(host, spec, "Отмена", null);
         LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         cLp.rightMargin = dp(host, 8);
         actions.addView(cancelBtn, cLp);
 
-        final TextView searchBtn = DriggyMd3.makeFilledButton(host, m3, "Найти", null);
+        final TextView searchBtn = DriggyUiTheme.makePrimaryButton(host, spec, "Найти", null);
         actions.addView(searchBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         body.addView(actions, actLp);
 
-        final Dialog dialog = DriggyMd3.showM3BottomSheet(host, m3, "Голосовой поиск Driggy", body);
+        final Dialog dialog = DriggyUiTheme.showBottomSheet(host, spec, "Голосовой поиск Driggy", body);
         if (dialog == null) {
             SHEET_OPEN.set(false);
             return;
@@ -420,7 +449,7 @@ public final class VoiceSearchHook {
         }
 
         if (!delivered) {
-            DriggyMd3.showOverlaySnackbar(host, "Распознано: " + cleanQuery, null, null);
+            DriggyUiTheme.showSnackbar(host, "Распознано: " + cleanQuery);
         }
     }
 

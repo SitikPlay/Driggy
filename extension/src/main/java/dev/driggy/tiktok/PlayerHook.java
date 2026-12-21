@@ -415,7 +415,7 @@ public final class PlayerHook {
 
                     lastSkippedFullAid = guardAid;
                     if (snackbarText != null && !snackbarText.isEmpty()) {
-                        DriggyMd3.showOverlaySnackbar(AppContext.get(), snackbarText, null, null);
+                        DriggyUiTheme.showSnackbar(AppContext.get(), snackbarText);
                     }
                 } catch (Throwable t) {
                     Log.w(TAG_PLAYER, "Не удалось перелистнуть видео", t);

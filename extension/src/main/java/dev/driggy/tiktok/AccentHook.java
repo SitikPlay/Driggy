@@ -209,7 +209,11 @@ public final class AccentHook {
     public static int colour() {
         int c = cachedAccent;
         if (c != 0) return c;
-        if (DriggyConfig.prefs() == null) return DriggyConfig.DEFAULT_ACCENT;
+        if (DriggyConfig.prefs() == null) return TIKTOK_PINK;
+        if (DriggyConfig.uiThemeMode() == DriggyConfig.THEME_BASE) {
+            cachedAccent = TIKTOK_PINK;
+            return TIKTOK_PINK;
+        }
 
         int resolved = 0;
         try {
@@ -221,7 +225,9 @@ public final class AccentHook {
             }
         } catch (Throwable ignored) {
         }
-        if (resolved == 0) resolved = DriggyConfig.DEFAULT_ACCENT;
+        if (resolved == 0) {
+            resolved = DriggyConfig.DEFAULT_ACCENT;
+        }
         resolved |= 0xFF000000;
         cachedAccent = resolved;
         return resolved;
@@ -480,22 +486,22 @@ public final class AccentHook {
             }
             if (tuxIcon == null) return;
 
-            DriggyMd3.Palette m3 = DriggyMd3.currentPalette(iv.getContext());
-            int targetCircleColor = DriggyMd3.blend(m3.surfaceContainerHigh, m3.primary, 0.16f);
+            DriggyUiTheme.Spec spec = DriggyUiTheme.resolve(iv.getContext());
+            int targetCircleColor = DriggyUiTheme.blendColors(spec.cardAlt, spec.accent, 0.16f);
             if (circleBg != null) {
                 GradientDrawable mutBg = (GradientDrawable) circleBg.mutate();
                 if (Build.VERSION.SDK_INT >= 24 && mutBg.getColor() != null) {
                     int origColor = mutBg.getColor().getDefaultColor();
                     if ((origColor >>> 24) > 0) {
-                        targetCircleColor = DriggyMd3.blend(origColor, m3.primary, 0.16f);
+                        targetCircleColor = DriggyUiTheme.blendColors(origColor, spec.accent, 0.16f);
                     }
                 }
                 mutBg.setColor(targetCircleColor);
             }
 
-            int fgTint = DriggyMd3.contrastRatio(m3.primary, targetCircleColor) >= 3.0f
-                    ? m3.primary
-                    : m3.onPrimaryContainer;
+            int fgTint = DriggyUiTheme.contrastRatio(spec.accent, targetCircleColor) >= 3.0f
+                    ? spec.accent
+                    : spec.onPrimaryContainer;
             tuxIcon.LJFF(fgTint);
             ld.invalidateSelf();
             iv.invalidate();

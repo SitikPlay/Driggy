@@ -201,14 +201,14 @@ public final class PrivacyHook {
     ) {
         if (context == null) return;
         try {
-            final DriggyMd3.Palette m3 = DriggyMd3.currentPalette(context);
+            final DriggyUiTheme.Spec spec = DriggyUiTheme.resolve(context);
             final float d = context.getResources().getDisplayMetrics().density;
             LinearLayout container = new LinearLayout(context);
             container.setOrientation(LinearLayout.VERTICAL);
 
             TextView bodyView = new TextView(context);
             bodyView.setText(text);
-            bodyView.setTextColor(m3.onSurfaceVariant);
+            bodyView.setTextColor(spec.mutedText);
             bodyView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
             bodyView.setLineSpacing(0f, 1.25f);
             bodyView.setTextIsSelectable(true);
@@ -223,7 +223,7 @@ public final class PrivacyHook {
                 rrLp.topMargin = Math.round(14f * d);
 
                 if (fallback != null) {
-                    TextView nativeRepostBtn = DriggyMd3.makeTonalButton(context, m3, "Репост в TikTok",
+                    TextView nativeRepostBtn = DriggyUiTheme.makeTonalButton(context, spec, "Репост в TikTok",
                             new View.OnClickListener() {
                                 @Override
                                 public void onClick(View v) {
@@ -236,7 +236,7 @@ public final class PrivacyHook {
                     repostRow.addView(nativeRepostBtn, nLp);
                 }
 
-                TextView shareTextBtn = DriggyMd3.makeOutlinedButton(context, m3, "Поделиться",
+                TextView shareTextBtn = DriggyUiTheme.makeTonalButton(context, spec, "Поделиться",
                         new View.OnClickListener() {
                             @Override
                             public void onClick(View v) {
@@ -249,27 +249,27 @@ public final class PrivacyHook {
                 container.addView(repostRow, rrLp);
             }
 
-            holder[0] = DriggyMd3.showM3Dialog(
+            holder[0] = DriggyUiTheme.showDialog(
                     context,
-                    m3,
+                    spec,
                     null,
                     "Комментарий",
                     null,
                     container,
                     "Копировать",
-                    new DriggyMd3.OnDialogClickListener() {
+                    new DriggyUiTheme.DialogAction() {
                         @Override
                         public boolean onClick(Dialog dialog) {
                             ClipboardManager cm = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
                             if (cm != null) {
                                 cm.setPrimaryClip(ClipData.newPlainText("comment", text));
-                                DriggyMd3.showOverlaySnackbar(context, "Комментарий скопирован", null, null);
+                                DriggyUiTheme.showSnackbar(context, "Комментарий скопирован");
                             }
                             return true;
                         }
                     },
                     fallback != null ? "Меню TikTok" : null,
-                    fallback != null ? new DriggyMd3.OnDialogClickListener() {
+                    fallback != null ? new DriggyUiTheme.DialogAction() {
                         @Override
                         public boolean onClick(Dialog dialog) {
                             fallback.onLongClick(anchorView);

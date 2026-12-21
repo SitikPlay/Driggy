@@ -1,9 +1,6 @@
 import { Pool } from "pg";
 import { attachDatabasePool } from "@neon/functions";
-import { PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { handleRequest } from "./handler.ts";
-
-const AD_CLIPS_BUCKET = "drg-ad-clips";
 
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
@@ -11,38 +8,16 @@ const pool = new Pool({
 });
 attachDatabasePool(pool);
 
-let s3Client: S3Client | null = null;
-function getS3Client(): S3Client | null {
-  if (!process.env.AWS_ENDPOINT_URL_S3 || !process.env.AWS_ACCESS_KEY_ID) {
-    return null;
-  }
-  if (!s3Client) {
-    s3Client = new S3Client({ forcePathStyle: true });
-  }
-  return s3Client;
-}
-
 export default {
   async fetch(request: Request): Promise<Response> {
     try {
       return await handleRequest(request, {
         query: (sql, params) => pool.query(sql, params),
-        uploadClip: async (key, bytes, contentType) => {
-          const client = getS3Client();
-          if (!client) return;
-          await client.send(
-            new PutObjectCommand({
-              Bucket: AD_CLIPS_BUCKET,
-              Key: key,
-              Body: bytes,
-              ContentType: contentType,
-            }),
-          );
-        },
         env: {
           AI_API_KEY: process.env.AI_API_KEY,
           AI_MODEL: process.env.AI_MODEL,
           ADMIN_SECRET: process.env.ADMIN_SECRET,
+          RELAY_SHARED_SECRET: process.env.RELAY_SHARED_SECRET,
         },
       });
     } catch (err) {

@@ -49,6 +49,7 @@ public final class DriggySettingsInjector implements Application.ActivityLifecyc
     private static volatile WeakReference<Activity> activeTopRef = new WeakReference<Activity>(null);
     private static volatile boolean initialBadgeSyncTriggered;
     private static volatile boolean muteAppliedThisSession;
+    private static volatile boolean onboardingScheduledThisSession;
     private static long activeResumeUptimeMs;
     private static long activeAccumulatedMs;
     private static boolean focusTickerRunning;
@@ -81,7 +82,7 @@ public final class DriggySettingsInjector implements Application.ActivityLifecyc
             activeAccumulatedMs = 0L;
             activeResumeUptimeMs = SystemClock.uptimeMillis();
             try {
-                DriggyMd3.showOverlaySnackbar(
+                DriggyUiTheme.showSnackbarWithAction(
                         currentTopActivity() != null ? currentTopActivity() : ctx,
                         "Driggy Фокус: уже " + limitMin + " мин в ленте — пора передохнуть",
                         "Сбросить",
@@ -107,6 +108,56 @@ public final class DriggySettingsInjector implements Application.ActivityLifecyc
                 am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0);
             }
         } catch (Throwable ignored) {
+        }
+    }
+
+    private static void maybeScheduleOnboarding(final Activity mainActivity) {
+        if (onboardingScheduledThisSession || DriggyConfig.onboardingCompleted() || mainActivity == null) {
+            return;
+        }
+        try {
+            final View decor = mainActivity.getWindow() != null ? mainActivity.getWindow().getDecorView() : null;
+            if (decor == null) return;
+
+            final Runnable tryLaunch = new Runnable() {
+                @Override
+                public void run() {
+                    if (onboardingScheduledThisSession || DriggyConfig.onboardingCompleted()) return;
+                    if (mainActivity.isFinishing() || mainActivity.isDestroyed()) return;
+                    if (activeTopRef.get() != mainActivity) return;
+                    if (!mainActivity.hasWindowFocus()) return;
+
+                    onboardingScheduledThisSession = true;
+                    try {
+                        Intent intent = new Intent(mainActivity, DriggyOnboardingActivity.class);
+                        intent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                        mainActivity.startActivity(intent);
+                        mainActivity.overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out);
+                    } catch (Throwable t) {
+                        Log.e("DriggyUI", "Не удалось открыть быструю настройку Driggy", t);
+                    }
+                }
+            };
+
+            if (mainActivity.hasWindowFocus()) {
+                FOCUS_HANDLER.postDelayed(tryLaunch, 450L);
+            }
+
+            if (decor.getTag(TAG_WATCHED) == null) {
+                decor.setTag(TAG_WATCHED, Boolean.TRUE);
+                decor.getViewTreeObserver().addOnWindowFocusChangeListener(
+                        new ViewTreeObserver.OnWindowFocusChangeListener() {
+                            @Override
+                            public void onWindowFocusChanged(boolean hasFocus) {
+                                if (hasFocus && !onboardingScheduledThisSession && !DriggyConfig.onboardingCompleted()) {
+                                    FOCUS_HANDLER.removeCallbacks(tryLaunch);
+                                    FOCUS_HANDLER.postDelayed(tryLaunch, 450L);
+                                }
+                            }
+                        });
+            }
+        } catch (Throwable t) {
+            Log.e("DriggyUI", "Ошибка планирования быстрой настройки Driggy", t);
         }
     }
 
@@ -143,6 +194,8 @@ public final class DriggySettingsInjector implements Application.ActivityLifecyc
         String className = activity.getClass().getName();
         if (MAIN_ACTIVITY.equals(className)) {
             maybeMuteOnFirstLaunch(activity);
+            StreakScheduler.onAppResumedCatchUp(activity);
+            maybeScheduleOnboarding(activity);
         }
         if (!className.startsWith("dev.driggy.tiktok.")) {
             BadgeHook.refreshTrackedViews();

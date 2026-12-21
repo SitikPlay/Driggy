@@ -225,7 +225,7 @@ private fun printUsage() {
 
         Использование:
           .\gradlew.bat :builder:run --args="--download"
-          .\gradlew.bat :builder:run --args="--input TikTok_48.2.4.apks --install"
+          .\gradlew.bat :builder:run --args="--input TikTok_48.3.3_2024803030.apks --install"
 
         Параметры:
           --download, -d         Скачать официальный TikTok (с проверкой SHA-256 подписи)

@@ -65,7 +65,7 @@ public final class DriggyAdEditorActivity extends Activity {
 
     private static final long MIN_SELECTION_MS = 1_000L;
 
-    private DriggyMd3.Palette m3;
+    private DriggyUiTheme.Spec spec;
     private String aid = "";
     private String authorUid = "";
     private long totalDurationMs = 15_000L;
@@ -153,8 +153,8 @@ public final class DriggyAdEditorActivity extends Activity {
                     : android.R.style.Theme_Material_Light_NoActionBar);
             super.onCreate(savedInstanceState);
 
-            m3 = DriggyMd3.Palette.build(this, skin.dark, AccentHook.colour());
-            configureSystemBars();
+            spec = DriggyUiTheme.resolve(this);
+            DriggyUiTheme.configureSystemBars(this, spec);
 
             Intent intent = getIntent();
             if (intent != null) {
@@ -171,7 +171,7 @@ public final class DriggyAdEditorActivity extends Activity {
 
             LinearLayout root = new LinearLayout(this);
             root.setOrientation(LinearLayout.VERTICAL);
-            root.setBackgroundColor(m3.surface);
+            root.setBackgroundColor(spec.surface);
             root.setFitsSystemWindows(true);
 
             root.addView(buildTopBar());
@@ -232,61 +232,50 @@ public final class DriggyAdEditorActivity extends Activity {
         super.onDestroy();
     }
 
-    private void configureSystemBars() {
-        Window window = getWindow();
-        if (window == null) return;
-        window.setStatusBarColor(m3.surface);
-        window.setNavigationBarColor(m3.surface);
-        if (Build.VERSION.SDK_INT >= 23) {
-            View decor = window.getDecorView();
-            int vis = decor.getSystemUiVisibility();
-            if (!m3.dark) {
-                decor.setSystemUiVisibility(vis | View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
-            } else {
-                decor.setSystemUiVisibility(vis & ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
-            }
-        }
-    }
-
     private View buildTopBar() {
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(16), dp(10), dp(16), dp(8));
+        bar.setPadding(dp(12), dp(10), dp(16), dp(8));
 
-        DriggyMd3.ShapeView backBtn = new DriggyMd3.ShapeView(
+        View backIcon = DriggyUiTheme.makeIconBadge(
                 this,
-                m3.expressive ? DriggyMd3.ShapeKind.SQUIRCLE : DriggyMd3.ShapeKind.SOFT_HEX,
-                m3.surfaceContainer,
-                0,
-                DriggyMd3.GlyphKind.BACK,
-                m3.onSurface
+                spec,
+                DriggyUiTheme.IconKind.BACK,
+                spec.standard ? Color.TRANSPARENT : spec.cardAlt,
+                spec.text,
+                40
         );
-        backBtn.setOnClickListener(new View.OnClickListener() {
+        LinearLayout backWrap = new LinearLayout(this);
+        backWrap.setGravity(Gravity.CENTER);
+        backWrap.setMinimumWidth(dp(48));
+        backWrap.setMinimumHeight(dp(48));
+        backWrap.addView(backIcon, new LinearLayout.LayoutParams(
+                dp(spec.standard ? 24 : 40), dp(spec.standard ? 24 : 40)));
+        backWrap.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 finish();
             }
         });
-        DriggyMd3.attachPressMotion(backBtn);
-        bar.addView(backBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        bar.addView(backWrap, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
         LinearLayout titles = new LinearLayout(this);
         titles.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        tLp.leftMargin = dp(12);
+        tLp.leftMargin = dp(8);
 
         TextView title = new TextView(this);
-        title.setText("Редактор рекламы");
-        title.setTextColor(m3.onSurface);
+        title.setText("Сообщить о рекламе");
+        title.setTextColor(spec.text);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f);
         title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         titles.addView(title);
 
         TextView sub = new TextView(this);
         sub.setText(aid.isEmpty() ? "Выберите фрагмент на видео" : ("Ролик #" + aid));
-        sub.setTextColor(m3.onSurfaceVariant);
-        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        sub.setTextColor(spec.mutedText);
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         titles.addView(sub);
 
         bar.addView(titles, tLp);
@@ -300,8 +289,8 @@ public final class DriggyAdEditorActivity extends Activity {
         videoViewport = new FrameLayout(this);
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(0xFF0D0E12);
-        bg.setCornerRadius(dp(m3.expressive ? 24 : 16));
-        bg.setStroke(Math.max(1, dp(1)), m3.outlineVariant);
+        bg.setCornerRadius(dp(spec.cardRadiusDp));
+        bg.setStroke(Math.max(1, dp(1)), spec.stroke);
         videoViewport.setBackground(bg);
         videoViewport.setClipToOutline(true);
 
@@ -420,7 +409,7 @@ public final class DriggyAdEditorActivity extends Activity {
 
         segmentsStatusTv = new TextView(this);
         segmentsStatusTv.setText("Проверяем известные рекламные вставки...");
-        segmentsStatusTv.setTextColor(m3.onSurfaceVariant);
+        segmentsStatusTv.setTextColor(spec.mutedText);
         segmentsStatusTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         card.addView(segmentsStatusTv);
 
@@ -436,7 +425,7 @@ public final class DriggyAdEditorActivity extends Activity {
     }
 
     private View buildTimelineCard() {
-        LinearLayout card = makeRoundedCard(dp(m3.expressive ? 22 : 16));
+        LinearLayout card = makeRoundedCard(dp(spec.cardRadiusDp));
         card.setPadding(dp(14), dp(14), dp(14), dp(14));
         LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -444,7 +433,7 @@ public final class DriggyAdEditorActivity extends Activity {
         card.setLayoutParams(cLp);
 
         selectionSummaryTv = new TextView(this);
-        selectionSummaryTv.setTextColor(m3.onSurface);
+        selectionSummaryTv.setTextColor(spec.text);
         selectionSummaryTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
         selectionSummaryTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         selectionSummaryTv.setPadding(dp(2), 0, dp(2), dp(10));
@@ -462,7 +451,7 @@ public final class DriggyAdEditorActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         r1Lp.bottomMargin = dp(8);
 
-        playToggleBtn = DriggyMd3.makeTonalButton(this, m3, "Воспроизвести", new View.OnClickListener() {
+        playToggleBtn = DriggyUiTheme.makeTonalButton(this, spec, "Воспроизвести", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 togglePlayback();
@@ -473,7 +462,7 @@ public final class DriggyAdEditorActivity extends Activity {
         pLp.rightMargin = dp(8);
         row1.addView(playToggleBtn, pLp);
 
-        loopToggleBtn = DriggyMd3.makeOutlinedButton(this, m3, "Повтор: вкл", new View.OnClickListener() {
+        loopToggleBtn = DriggyUiTheme.makeTonalButton(this, spec, "Повтор: вкл", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 loopSegment = !loopSegment;
@@ -487,7 +476,7 @@ public final class DriggyAdEditorActivity extends Activity {
         LinearLayout row2 = new LinearLayout(this);
         row2.setOrientation(LinearLayout.HORIZONTAL);
 
-        TextView setStartBtn = DriggyMd3.makeOutlinedButton(this, m3, "[ Начало здесь", new View.OnClickListener() {
+        TextView setStartBtn = DriggyUiTheme.makeTonalButton(this, spec, "Начало здесь", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 long clamped = Math.max(0L, Math.min(currentMs, endMs - MIN_SELECTION_MS));
@@ -501,7 +490,7 @@ public final class DriggyAdEditorActivity extends Activity {
         sLp.rightMargin = dp(8);
         row2.addView(setStartBtn, sLp);
 
-        TextView setEndBtn = DriggyMd3.makeOutlinedButton(this, m3, "Конец здесь ]", new View.OnClickListener() {
+        TextView setEndBtn = DriggyUiTheme.makeTonalButton(this, spec, "Конец здесь", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 long clamped = Math.min(totalDurationMs, Math.max(currentMs, startMs + MIN_SELECTION_MS));
@@ -522,14 +511,14 @@ public final class DriggyAdEditorActivity extends Activity {
         box.setOrientation(LinearLayout.VERTICAL);
 
         statusTv = new TextView(this);
-        statusTv.setText("Потяните левую/правую границу на ленте или используйте кнопки «Начало/Конец здесь», затем отправьте отрезок.");
-        statusTv.setTextColor(m3.onSurfaceVariant);
+        statusTv.setText("Отмеченный фрагмент уйдёт на сервер Driggy и в сервис Google только для разовой проверки. Сам фрагмент не сохраняется.");
+        statusTv.setTextColor(spec.mutedText);
         statusTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         statusTv.setLineSpacing(0f, 1.25f);
         statusTv.setPadding(dp(4), 0, dp(4), dp(12));
         box.addView(statusTv);
 
-        submitBtn = DriggyMd3.makeFilledButton(this, m3, "Отправить отрезок в разметку", new View.OnClickListener() {
+        submitBtn = DriggyUiTheme.makePrimaryButton(this, spec, "Отправить на проверку", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 submitSelectedClip();
@@ -544,9 +533,9 @@ public final class DriggyAdEditorActivity extends Activity {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(m3.surfaceContainerLow);
+        bg.setColor(spec.card);
         bg.setCornerRadius(radiusPx);
-        bg.setStroke(Math.max(1, dp(1)), m3.outlineVariant);
+        bg.setStroke(Math.max(1, dp(1)), spec.stroke);
         card.setBackground(bg);
         return card;
     }
@@ -724,13 +713,13 @@ public final class DriggyAdEditorActivity extends Activity {
                     public void run() {
                         if (destroyed) return;
                         if (segments == null || segments.isEmpty()) {
-                            segmentsStatusTv.setText("По этому ролику ещё нет размеченных рекламных вставок.");
-                            segmentsStatusTv.setTextColor(m3.onSurfaceVariant);
+                            segmentsStatusTv.setText("По этому ролику ещё нет отмеченных рекламных вставок.");
+                            segmentsStatusTv.setTextColor(spec.mutedText);
                             segmentsChipRow.setVisibility(View.GONE);
                             return;
                         }
                         segmentsStatusTv.setText("Уже отмеченные вставки (нажмите, чтобы перейти к отрезку):");
-                        segmentsStatusTv.setTextColor(m3.primary);
+                        segmentsStatusTv.setTextColor(spec.accent);
                         segmentsChipRow.removeAllViews();
                         segmentsChipRow.setVisibility(View.VISIBLE);
                         for (int i = 0; i < Math.min(5, segments.size()); i++) {
@@ -738,7 +727,7 @@ public final class DriggyAdEditorActivity extends Activity {
                             String label = String.format(Locale.US, "%.1f–%.1f с",
                                     seg.startMs / 1000.0, seg.endMs / 1000.0)
                                     + (seg.brand.isEmpty() ? "" : (" • " + seg.brand));
-                            TextView chip = DriggyMd3.makeTonalButton(DriggyAdEditorActivity.this, m3, label,
+                            TextView chip = DriggyUiTheme.makeTonalButton(DriggyAdEditorActivity.this, spec, label,
                                     new View.OnClickListener() {
                                         @Override
                                         public void onClick(View v) {
@@ -881,6 +870,23 @@ public final class DriggyAdEditorActivity extends Activity {
     }
 
     private void submitSelectedClip() {
+        if (!DriggyConfig.consentAdReport()) {
+            DriggyUiTheme.showConsentDialog(
+                    this,
+                    DriggyUiTheme.IconKind.SHIELD,
+                    "Разрешить отправку фрагмента?",
+                    "Выбранный фрагмент видео будет отправлен через сервер Driggy в сервис Google только для разовой проверки и сразу удалён. Номер автора ролика не сохраняется.",
+                    new Runnable() {
+                        @Override
+                        public void run() {
+                            DriggyConfig.setConsent(DriggyConfig.KEY_CONSENT_AD_REPORT, true);
+                            submitSelectedClip();
+                        }
+                    },
+                    null
+            );
+            return;
+        }
         if (!submitting.compareAndSet(false, true)) return;
         pausePlayback();
         final long sMs = startMs;
@@ -891,7 +897,7 @@ public final class DriggyAdEditorActivity extends Activity {
         submitBtn.setText("Обработка...");
         statusTv.setText(String.format(Locale.US,
                 "1/2: Вырезаем отрезок %.1f–%.1f с...", sMs / 1000.0, eMs / 1000.0));
-        statusTv.setTextColor(m3.primary);
+        statusTv.setTextColor(spec.accent);
 
         new Thread(new Runnable() {
             @Override
@@ -910,9 +916,9 @@ public final class DriggyAdEditorActivity extends Activity {
                             submitting.set(false);
                             submitBtn.setEnabled(true);
                             submitBtn.setAlpha(1f);
-                            submitBtn.setText("Отправить отрезок в разметку");
+                            submitBtn.setText("Отправить на проверку");
                             statusTv.setText(trimmed.error);
-                            statusTv.setTextColor(0xFFB3261E);
+                            statusTv.setTextColor(spec.dangerFg);
                         }
                     });
                     return;
@@ -923,7 +929,7 @@ public final class DriggyAdEditorActivity extends Activity {
                     public void run() {
                         if (destroyed) return;
                         statusTv.setText(String.format(Locale.US,
-                                "2/2: Загрузка (%d КБ) и анализ...", trimmed.bytes.length / 1024));
+                                "2/2: Отправка (%d КБ) и проверка...", trimmed.bytes.length / 1024));
                     }
                 });
 
@@ -938,29 +944,27 @@ public final class DriggyAdEditorActivity extends Activity {
                         submitting.set(false);
                         submitBtn.setEnabled(true);
                         submitBtn.setAlpha(1f);
-                        submitBtn.setText("Отправить ещё фрагмент");
+                        submitBtn.setText("Проверить ещё фрагмент");
 
                         if (!res.ok) {
                             statusTv.setText(res.errorMessage);
-                            statusTv.setTextColor(0xFFB3261E);
+                            statusTv.setTextColor(spec.dangerFg);
                             return;
                         }
 
                         String verdict = res.isAd == null
-                                ? "Датасет обновлён"
-                                : (res.isAd.booleanValue() ? "ИИ подтвердил: РЕКЛАМА" : "ИИ: реклама не выявлена");
+                                ? "Проверка завершена"
+                                : (res.isAd.booleanValue() ? "Подтверждена реклама" : "Реклама не найдена");
                         StringBuilder out = new StringBuilder();
                         out.append(verdict);
                         if (!res.adType.isEmpty()) out.append(" [").append(res.adType).append("]");
                         if (!res.brand.isEmpty()) out.append(" • ").append(res.brand);
-                        if (!res.sampleId.isEmpty()) out.append(" • #").append(res.sampleId);
                         if (!res.summary.isEmpty()) out.append("\n").append(res.summary);
                         if (!res.aiError.isEmpty()) out.append("\n(").append(res.aiError).append(")");
 
                         statusTv.setText(out.toString());
-                        statusTv.setTextColor(m3.onSurface);
-                        String toast = verdict + (!res.sampleId.isEmpty() ? (" (#" + res.sampleId + ")") : "");
-                        DriggyMd3.showOverlaySnackbar(DriggyAdEditorActivity.this, toast, null, null);
+                        statusTv.setTextColor(spec.text);
+                        DriggyUiTheme.showSnackbar(DriggyAdEditorActivity.this, verdict);
                         fetchKnownSegments();
                     }
                 });
@@ -1048,11 +1052,11 @@ public final class DriggyAdEditorActivity extends Activity {
             super(context);
             trackPaint.setColor(0xFF1F2229);
             scrimPaint.setColor(0x99000000);
-            borderPaint.setColor(m3.primary);
+            borderPaint.setColor(spec.accent);
             borderPaint.setStyle(Paint.Style.STROKE);
             borderPaint.setStrokeWidth(dp(3));
-            handlePaint.setColor(m3.primary);
-            gripPaint.setColor(m3.onPrimary);
+            handlePaint.setColor(spec.accent);
+            gripPaint.setColor(spec.onAccent);
             gripPaint.setStrokeWidth(dp(2));
             gripPaint.setStrokeCap(Paint.Cap.ROUND);
             playheadPaint.setColor(Color.WHITE);

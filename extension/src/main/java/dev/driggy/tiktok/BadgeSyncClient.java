@@ -115,6 +115,10 @@ public final class BadgeSyncClient {
      */
     public static void claimEarlyUserIfDueAsync(final Context context, final String uid, final SyncListener listener) {
         if (context == null || uid == null) return;
+        if (!DriggyConfig.consentBadgeSelfSync()) {
+            if (listener != null) listener.onCompleted(false, false, "Синхронизация вашего аккаунта выключена");
+            return;
+        }
         final String cleanUid = uid.trim();
         if (!cleanUid.matches("^\\d{4,32}$")) return;
         boolean eligible = DriggyConfig.ensureSelfEarlyUserEligible(cleanUid);
@@ -142,15 +146,9 @@ public final class BadgeSyncClient {
                 try {
                     JSONObject body = new JSONObject();
                     body.put("uid", cleanUid);
-                    HttpResult postRes = executePostWithFailover(
-                            appCtx,
-                            "/v1/badges/early-user",
-                            body.toString().getBytes(StandardCharsets.UTF_8),
-                            null,
-                            7000,
-                            10000
-                    );
-                    if (postRes.is2xx() && !postRes.body.isEmpty()) {
+                    HttpResult postRes = executeWithFailover(appCtx, "POST", "/v1/badges/early-user",
+                            body.toString().getBytes(StandardCharsets.UTF_8), null, null, 7000, 10000, cleanUid);
+                    if (postRes.is2xx() && !postRes.body.isEmpty() && DriggyConfig.canSyncBadgeAccount(cleanUid)) {
                         JSONObject json = new JSONObject(postRes.body);
                         boolean active = json.optBoolean("active", true);
                         boolean granted = json.optBoolean("granted", false);
@@ -178,11 +176,11 @@ public final class BadgeSyncClient {
     }
 
     public static void pushBadgePrefsAsync(final Context context, final String uid) {
-        if (context == null) return;
+        if (context == null || !DriggyConfig.consentBadgeSelfSync()) return;
         final String candidate = (uid != null && !uid.trim().isEmpty())
                 ? uid.trim()
                 : DriggyConfig.lastSelfUid();
-        if (candidate == null || !candidate.matches("^\\d{4,32}$")) return;
+        if (!DriggyConfig.canSyncBadgeAccount(candidate)) return;
         if (DriggyConfig.apiBaseUrls().isEmpty()) return;
         final Context appCtx = context.getApplicationContext() != null ? context.getApplicationContext() : context;
         EXECUTOR.execute(new Runnable() {
@@ -203,6 +201,10 @@ public final class BadgeSyncClient {
             final SyncListener listener
     ) {
         if (context == null || uid == null) return;
+        if (!DriggyConfig.consentBadgeSelfSync()) {
+            if (listener != null) listener.onCompleted(false, false, "Синхронизация вашего аккаунта выключена");
+            return;
+        }
         final String cleanUid = uid.trim();
         if (!cleanUid.matches("^\\d{4,32}$")) return;
         if (DriggyConfig.apiBaseUrls().isEmpty()) {
@@ -210,6 +212,7 @@ public final class BadgeSyncClient {
             return;
         }
         final Context appCtx = context.getApplicationContext() != null ? context.getApplicationContext() : context;
+        if (!DriggyConfig.canSyncBadgeAccount(cleanUid)) return;
         if (DriggyConfig.badgePrefsDirty()) {
             pushBadgePrefsAsync(appCtx, cleanUid);
             if (listener != null) listener.onCompleted(true, false, "Локальные настройки отправляются");
@@ -230,7 +233,7 @@ public final class BadgeSyncClient {
                 String msg = "Не удалось загрузить настройки значков";
                 try {
                     String path = "/v1/badges/prefs?uid=" + URLEncoder.encode(cleanUid, "UTF-8");
-                    HttpResult res = executeGetWithFailover(appCtx, path, null, null, 7000, 10000);
+                    HttpResult res = executeWithFailover(appCtx, "GET", path, null, null, null, 7000, 10000, cleanUid);
                     if (res.is2xx() && !res.body.isEmpty() && res.body.trim().startsWith("{")) {
                         JSONObject root = new JSONObject(res.body);
                         ok = root.optBoolean("ok", true);
@@ -259,34 +262,82 @@ public final class BadgeSyncClient {
         });
     }
 
+    public static void deleteMyServerDataAsync(
+            final Context context,
+            final String uid,
+            final SyncListener listener
+    ) {
+        final String cleanUid = uid == null ? "" : uid.trim();
+        final Context appCtx = context != null && context.getApplicationContext() != null
+                ? context.getApplicationContext()
+                : AppContext.get();
+        DriggyConfig.revokeAllPrivacyConsentsAndClearSelfData();
+        SELF_PREFS_FETCHED_UIDS.clear();
+        if (appCtx == null || !cleanUid.matches("^\\d{4,32}$") || DriggyConfig.apiBaseUrls().isEmpty()) {
+            if (listener != null) {
+                listener.onCompleted(true, true, "Локальные согласия и данные очищены");
+            }
+            return;
+        }
+        EXECUTOR.execute(new Runnable() {
+            @Override
+            public void run() {
+                boolean ok = false;
+                String msg = "Локальные согласия отозваны, но сервер временно недоступен";
+                try {
+                    JSONObject body = new JSONObject();
+                    body.put("uid", cleanUid);
+                    HttpResult res = executePostWithFailover(
+                            appCtx,
+                            "/v1/badges/data/delete",
+                            body.toString().getBytes(StandardCharsets.UTF_8),
+                            null,
+                            7000,
+                            10000
+                    );
+                    if (res.is2xx()) {
+                        ok = true;
+                        SharedPreferences sp = DriggyConfig.prefs();
+                        if (sp != null) sp.edit().remove(KEY_ETAG).apply();
+                        performSnapshotSyncBlocking(appCtx, false);
+                        msg = "Записи о вашем аккаунте удалены, все согласия отозваны";
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "Ошибка удаления пользовательских данных на сервере", t);
+                }
+                BadgeHook.refreshTrackedViews();
+                if (listener != null) {
+                    listener.onCompleted(ok, true, msg);
+                }
+            }
+        });
+    }
+
     private static boolean saveBadgePrefsBlocking(Context appCtx, String uid) {
         if (appCtx == null || uid == null || !uid.trim().matches("^\\d{4,32}$")) return false;
         final String cleanUid = uid.trim();
         try {
             JSONObject payload = new JSONObject();
-            payload.put("uid", cleanUid);
-            payload.put("badges_enabled", DriggyConfig.badgesEnabled());
-            payload.put("primary_badge_id", DriggyConfig.primaryBadgeId());
-            JSONArray hiddenArr = new JSONArray();
-            for (String id : DriggyConfig.hiddenBadgeIds()) {
-                if (id != null && !id.trim().isEmpty()) {
-                    hiddenArr.put(id.trim());
+            final long revision;
+            synchronized (DriggyConfig.class) {
+                if (!DriggyConfig.canSyncBadgeAccount(cleanUid) || !DriggyConfig.badgePrefsDirty()) return false;
+                revision = DriggyConfig.badgePrefsLocalTimestampMs();
+                payload.put("uid", cleanUid);
+                payload.put("badges_enabled", DriggyConfig.badgesEnabled());
+                payload.put("primary_badge_id", DriggyConfig.primaryBadgeId());
+                JSONArray hiddenArr = new JSONArray();
+                for (String id : DriggyConfig.hiddenBadgeIds()) {
+                    if (id != null && !id.trim().isEmpty()) hiddenArr.put(id.trim());
                 }
+                payload.put("hidden_badge_ids", hiddenArr);
             }
-            payload.put("hidden_badge_ids", hiddenArr);
-            HttpResult res = executePostWithFailover(
-                    appCtx,
-                    "/v1/badges/prefs",
-                    payload.toString().getBytes(StandardCharsets.UTF_8),
-                    null,
-                    7000,
-                    10000
-            );
+            HttpResult res = executeWithFailover(appCtx, "POST", "/v1/badges/prefs",
+                    payload.toString().getBytes(StandardCharsets.UTF_8), null, null, 7000, 10000, cleanUid);
             if (res.is2xx() && !res.body.isEmpty() && res.body.trim().startsWith("{")) {
                 JSONObject root = new JSONObject(res.body);
                 JSONObject prefsObj = root.optJSONObject("prefs");
                 long updatedAtMs = prefsObj != null ? prefsObj.optLong("updated_at_ms", 0L) : 0L;
-                DriggyConfig.markBadgePrefsSynced(cleanUid, updatedAtMs);
+                DriggyConfig.markBadgePrefsSynced(cleanUid, revision, updatedAtMs);
                 SELF_PREFS_FETCHED_UIDS.add(cleanUid);
                 return true;
             }
@@ -359,9 +410,8 @@ public final class BadgeSyncClient {
         boolean updated = false;
         String msg = "Не удалось обновить — используются локальные значки";
         try {
-            if (DriggyConfig.badgePrefsDirty()) {
+            if (DriggyConfig.consentBadgeSelfSync() && DriggyConfig.badgePrefsDirty()) {
                 String dirtyUid = DriggyConfig.badgePrefsOwnerUid();
-                if (dirtyUid.isEmpty()) dirtyUid = DriggyConfig.lastSelfUid();
                 if (!dirtyUid.isEmpty() && saveBadgePrefsBlocking(appCtx, dirtyUid)) {
                     useEtag = false;
                 }
@@ -442,7 +492,7 @@ public final class BadgeSyncClient {
         }
         if (!cleanUid.matches("^\\d{4,32}$")) {
             callback.onResult(false, 0, Collections.<String>emptyList(), Collections.<BadgeHook.BadgeDef>emptyList(),
-                    "UID должен содержать от 4 до 32 цифр");
+                    "Номер аккаунта должен содержать от 4 до 32 цифр");
             return;
         }
         if (DriggyConfig.apiBaseUrls().isEmpty()) {
@@ -551,7 +601,7 @@ public final class BadgeSyncClient {
             return;
         }
         if (!cleanUid.matches("^\\d{4,32}$")) {
-            callback.onResult(false, 0, "", "UID должен содержать от 4 до 32 цифр");
+            callback.onResult(false, 0, "", "Номер аккаунта должен содержать от 4 до 32 цифр");
             return;
         }
         if (cleanBadgeId.isEmpty()) {
@@ -559,7 +609,7 @@ public final class BadgeSyncClient {
             return;
         }
         if (DriggyConfig.apiBaseUrls().isEmpty()) {
-            callback.onResult(false, 0, "", "Не задан HTTPS-адрес API значков");
+            callback.onResult(false, 0, "", "Сервер значков сейчас недоступен");
             return;
         }
 
@@ -589,8 +639,8 @@ public final class BadgeSyncClient {
                         } catch (Throwable ignored) {
                         }
                         String msg = grant
-                                ? ("Значок «" + cleanBadgeId + "» выдан UID " + cleanUid)
-                                : ("Значок «" + cleanBadgeId + "» снят с UID " + cleanUid);
+                                ? ("Значок «" + cleanBadgeId + "» выдан аккаунту " + cleanUid)
+                                : ("Значок «" + cleanBadgeId + "» снят с аккаунта " + cleanUid);
                         callback.onResult(true, code, action, msg);
                     } else {
                         callback.onResult(false, code, "", extractAdminError(code, body));
@@ -643,17 +693,20 @@ public final class BadgeSyncClient {
         if (body != null && body.trim().startsWith("{")) {
             try {
                 String msg = new JSONObject(body).optString("error", "").trim();
-                if (!msg.isEmpty()) return msg + " (HTTP " + code + ")";
+                if (!msg.isEmpty()) return msg;
             } catch (Throwable ignored) {
             }
         }
+        if (code == 429) {
+            return "Слишком много неверных попыток входа. Попробуйте через 15 минут";
+        }
         if (code == HttpURLConnection.HTTP_UNAUTHORIZED || code == HttpURLConnection.HTTP_FORBIDDEN) {
-            return "Неверный ключ администратора или доступ запрещён (HTTP " + code + ")";
+            return "Неверный пароль администратора или доступ запрещён";
         }
         if (code == HttpURLConnection.HTTP_NOT_FOUND) {
-            return "Эндпоинт или значок не найден (HTTP 404)";
+            return "Пользователь или значок не найден";
         }
-        return "Сервер ответил кодом HTTP " + code;
+        return "Сервер временно недоступен, попробуйте позже";
     }
 
     static String readCachedSnapshot(Context context) {
@@ -748,7 +801,7 @@ public final class BadgeSyncClient {
             int connectTimeoutMs,
             int readTimeoutMs
     ) throws Exception {
-        return executeWithFailover(context, "GET", pathAndQuery, null, ifNoneMatch, bearerAuth, connectTimeoutMs, readTimeoutMs);
+        return executeWithFailover(context, "GET", pathAndQuery, null, ifNoneMatch, bearerAuth, connectTimeoutMs, readTimeoutMs, null);
     }
 
     /**
@@ -762,7 +815,7 @@ public final class BadgeSyncClient {
             int connectTimeoutMs,
             int readTimeoutMs
     ) throws Exception {
-        return executeWithFailover(context, "POST", pathAndQuery, payloadBytes, null, bearerAuth, connectTimeoutMs, readTimeoutMs);
+        return executeWithFailover(context, "POST", pathAndQuery, payloadBytes, null, bearerAuth, connectTimeoutMs, readTimeoutMs, null);
     }
 
     private static HttpResult executeWithFailover(
@@ -773,7 +826,8 @@ public final class BadgeSyncClient {
             String ifNoneMatch,
             String bearerAuth,
             int connectTimeoutMs,
-            int readTimeoutMs
+            int readTimeoutMs,
+            String badgeAccount
     ) throws Exception {
         List<String> candidates = DriggyConfig.apiBaseUrls();
         if (candidates.isEmpty()) {
@@ -786,6 +840,10 @@ public final class BadgeSyncClient {
         for (String baseUrl : candidates) {
             String fullUrl = baseUrl + normalizedPath;
             for (int transportMode = 0; transportMode < 3; transportMode++) {
+                if (badgeAccount != null && (!DriggyConfig.canSyncBadgeAccount(badgeAccount)
+                        || !BadgeHook.isActiveAccount(badgeAccount))) {
+                    return new HttpResult(0, "", "", baseUrl);
+                }
                 HttpURLConnection conn = null;
                 try {
                     conn = openConnectionWithMode(context, fullUrl, transportMode);
@@ -840,7 +898,41 @@ public final class BadgeSyncClient {
         if (lastServerError != null) {
             return lastServerError;
         }
-        throw lastException != null ? lastException : new IllegalStateException("Все серверы API недоступны");
+        throw lastException != null ? lastException : new IllegalStateException("Сервер сейчас недоступен");
+    }
+
+    static byte[] downloadBytesDirect(Context context, String rawUrl, int maxBytes) {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) return null;
+        HttpURLConnection conn = null;
+        try {
+            conn = openDirectConnection(context, rawUrl.trim());
+            conn.setConnectTimeout(6000);
+            conn.setReadTimeout(8000);
+            conn.setInstanceFollowRedirects(true);
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) return null;
+            try (InputStream is = conn.getInputStream();
+                 ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+                byte[] buf = new byte[8192];
+                int total = 0;
+                int n;
+                while ((n = is.read(buf)) > 0) {
+                    total += n;
+                    if (total > maxBytes) break;
+                    bos.write(buf, 0, n);
+                }
+                return bos.toByteArray();
+            }
+        } catch (Throwable ignored) {
+            return null;
+        } finally {
+            if (conn != null) {
+                try {
+                    conn.disconnect();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
     }
 
     static String fetchTikTokWebHtml(String handle) {

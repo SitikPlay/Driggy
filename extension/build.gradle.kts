@@ -48,6 +48,9 @@ val stubs by sourceSets.creating {
 dependencies {
     compileOnly(files(androidJarFile))
     compileOnly(stubs.output)
+    testImplementation(files(androidJarFile))
+    testImplementation(stubs.output)
+    testImplementation("junit:junit:4.13.2")
     r8Tool("com.android.tools:r8:8.7.18")
 }
 

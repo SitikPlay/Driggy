@@ -213,7 +213,6 @@ class IsolationAndPrivacyTests(unittest.TestCase):
         )
         allowed_urls = (
             "https://driggy-api.vercel.app",
-            "https://br-steep-meadow-bgyc3zkw-api.compute.c-9.eu-central-1.aws.neon.tech",
             "https://git.narez.xyz/narezany/margyt",
             "https://api.github.com/repos",
             "https://github.com",

@@ -112,6 +112,9 @@ public final class FlagsHook {
 
     private static Object resolveOverride(String key) {
         if (key == null) return null;
+        if ("long_press_speed_up_lock".equals(key)) {
+            return DriggyConfig.speedLock() ? Integer.valueOf(DriggyConfig.speedCancelDistanceDp()) : null;
+        }
         FlagPolicy policy = POLICIES.get(key);
         if (policy == null || !policy.isActive()) {
             return null;

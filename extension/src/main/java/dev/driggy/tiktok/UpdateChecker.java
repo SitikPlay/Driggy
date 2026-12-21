@@ -105,7 +105,7 @@ final class UpdateChecker {
                     } else if (code == 404) {
                         res = new Result(true, true, "", repositoryHtmlUrl(), "Релизы в репозитории ещё не опубликованы.");
                     } else {
-                        res = new Result(true, false, "", repositoryHtmlUrl(), "GitHub API вернул код " + code);
+                        res = new Result(true, false, "", repositoryHtmlUrl(), "Сервер обновлений вернул ошибку " + code);
                     }
                     conn.disconnect();
                 } catch (Throwable t) {

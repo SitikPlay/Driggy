@@ -25,18 +25,21 @@
 
 | Экран / диалог | Светлая тема | Тёмная тема | Описание |
 | :--- | :--- | :--- | :--- |
-| Главный экран настроек («Регион», «Профиль», разделы) | [`01-settings-main-light.png`](docs/screenshots/01-settings-main-light.png) | [`02-settings-main-dark.png`](docs/screenshots/02-settings-main-dark.png) | Карточки настроек M3 Expressive и строки навигации от 48dp |
-| Выбор региона с поиском (230 стран) | [`03-region-picker-light.png`](docs/screenshots/03-region-picker-light.png) | [`04-region-picker-dark.png`](docs/screenshots/04-region-picker-dark.png) | Полноэкранный список `DriggyRegionActivity` с поиском по стране, ISO, MCC/MNC |
-| Раздел «Профиль и значки» | [`05-badges-list-light.png`](docs/screenshots/05-badges-list-light.png) | [`06-badges-list-dark.png`](docs/screenshots/06-badges-list-dark.png) | Карточка текущего UID/аккаунта, настройка значков, выбор главного и полный каталог |
-| Диалог значка (Material 3 Dialog) | [`07-badge-dialog-light.png`](docs/screenshots/07-badge-dialog-light.png) | [`08-badge-dialog-dark.png`](docs/screenshots/08-badge-dialog-dark.png) | Крупная иконка 64×64/128×128, название, описание и акцентная Filled-кнопка «Закрыть» |
-| Раздел «О приложении» и лицензия | [`11-about-light.png`](docs/screenshots/11-about-light.png) | [`12-about-dark.png`](docs/screenshots/12-about-dark.png) | Версия сборки, проверка релизов GitHub, открытые стандарты (ISO/ITU) и условия GPL-3.0 |
+| Главный экран настроек | [`home_md3_light.png`](docs/screenshots/home_md3_light.png) | [`home_md3_dark.png`](docs/screenshots/home_md3_dark.png) | Быстрые функции и разделы Driggy |
+| Первый запуск | [`onboarding_md3_light.png`](docs/screenshots/onboarding_md3_light.png) | [`onboarding_md3_dark.png`](docs/screenshots/onboarding_md3_dark.png) | Выбор темы и начальных настроек |
+| Оформление | [`subscreen_appearance_md3_light.png`](docs/screenshots/subscreen_appearance_md3_light.png) | [`subscreen_appearance_md3_dark.png`](docs/screenshots/subscreen_appearance_md3_dark.png) | Миниатюры тем, акцент и цвета |
+| Лента и фильтры | [`subscreen_feed_md3_light.png`](docs/screenshots/subscreen_feed_md3_light.png) | [`subscreen_feed_md3_dark.png`](docs/screenshots/subscreen_feed_md3_dark.png) | Фильтры ленты и рекламы |
+| Огоньки | [`streaks_md3_light.png`](docs/screenshots/streaks_md3_light.png) | [`streaks_md3_dark.png`](docs/screenshots/streaks_md3_dark.png) | Автопродление и время отправки |
+| Конфиденциальность | [`privacy_data_md3_light.png`](docs/screenshots/privacy_data_md3_light.png) | [`privacy_data_md3_dark.png`](docs/screenshots/privacy_data_md3_dark.png) | Сетевые данные и удаление |
+| Диалог | [`dialog_md3_light.png`](docs/screenshots/dialog_md3_light.png) | [`dialog_md3_dark.png`](docs/screenshots/dialog_md3_dark.png) | Диалог в стиле Material You |
+| О Driggy | [`subscreen_about_md3_light.png`](docs/screenshots/subscreen_about_md3_light.png) | [`subscreen_about_md3_dark.png`](docs/screenshots/subscreen_about_md3_dark.png) | Версия и сведения о проекте |
 
 ---
 
 ## Проверка безопасности и версий при сборке
 
-- Перед патчингом `:builder` объединяет `.apkm` / `.xapk` (если передан bundle) и **обязательно** сверяет сертификат APK с эталоном официального TikTok (`OFFICIAL_TIKTOK_CERT_SHA256` в `core/src/main/kotlin/dev/driggy/core/TikTokSignature.kt`). Если подпись не совпадает — сборка прекращается.
-- Официально проверенная версия в `DriggyPatchEngine`: **`48.2.4`** (также протестировано на `47.9.3` и `48.1.4` с автоподбором отпечатков `dexlib2`). Другие версии разрешаются с предупреждением и подробным отчётом, если какой-либо отпечаток изменился.
+- Сборщик `:builder` принимает APK и наборы `.apks`, `.apkm`, `.xapk`. Он сверяет сертификат с эталоном официального TikTok (`OFFICIAL_TIKTOK_CERT_SHA256` в `core/src/main/kotlin/dev/driggy/core/TikTokSignature.kt`) и прекращает сборку при несовпадении.
+- Основная версия TikTok для сборки Driggy — **48.3.3** (`2024803030`). Версия **48.2.4** также собирается без предупреждения о версии. Для остальных версий, включая ранее проверенные `47.9.3` и `48.1.4`, сборщик выводит предупреждение. В конце сборки проверьте отчёт по каждому патчу.
 
 ---
 
@@ -65,9 +68,9 @@ cd C:\path\to\Driggy
 .\gradlew.bat :builder:run --args="--download"
 ```
 
-Вариант B — сборка из своего локального файла (`.apk`, `.apkm` или `.xapk`) с установкой сразу на телефон:
+Вариант B — сборка из локального файла с установкой сразу на телефон
 ```powershell
-.\gradlew.bat :builder:run --args="--input path\to\TikTok.apk --install"
+.\gradlew.bat :builder:run --args="--input TikTok_48.3.3_2024803030.apks --install"
 ```
 
 Готовый подписанный APK сохраняется в:
@@ -98,7 +101,7 @@ cd C:\path\to\Driggy
 ## Приватность и сетевые адреса
 
 - Внутри пропатченного TikTok **нет** прокси-авторизации (Proof/MargyId), скрытого трекинга или сбора истории просмотров.
-- Клиент обращается только к штатным серверам **TikTok** и **Google**, вручную при проверке обновлений к **GitHub Releases** (`UpdateChecker.java`, репозиторий [`SitikPlay/Driggy`](https://github.com/SitikPlay/Driggy)) и к встроенному **Driggy API** (`https://driggy-api.vercel.app`) для синхронизации read-only снимка значков и анализа рекламных вставок. Ключ ИИ (`AI_API_KEY`), пароль администратора (`ADMIN_SECRET`) и строка подключения к БД (`DATABASE_URL`) хранятся строго в переменных окружения сервера.
+- Клиент обращается к штатным серверам **TikTok** и **Google**, вручную при проверке обновлений к **GitHub Releases** (`UpdateChecker.java`, репозиторий [`SitikPlay/Driggy`](https://github.com/SitikPlay/Driggy)) и к **Driggy API** (`https://driggy-api.vercel.app`) для снимка значков, сохранения выбранного главного значка и видимости значков по номеру аккаунта, а также анализа рекламных вставок. При новой установке Driggy восстанавливает настройки значков после входа в тот же аккаунт. Синхронизацию можно отключить и удалить её данные в настройках конфиденциальности. Ключ ИИ (`AI_API_KEY`), пароль администратора (`ADMIN_SECRET`) и строка подключения к БД (`DATABASE_URL`) хранятся строго в переменных окружения сервера.
 - Сетевой загрузчик на ПК (`ApkDownloader` в `:builder`) обращается к каталогу `MargyT` (`git.narez.xyz` / `margy.narez.xyz`) только по явному флагу `--download`, после чего проверяет подпись официального APK по SHA-256.
 
 ---
@@ -115,7 +118,7 @@ cd C:\path\to\Driggy
 ```text
 Driggy/
 ├── core/                 # Парсинг AXML, объединение split-APK, проверка SHA-256 подписи, dexlib2 + apksig
-├── patches/              # 11 байткод-патчей на отпечатках (включая ShareAdPatch и Google Auth)
+├── patches/              # 13 патчей, включая голосовой поиск и поддержку огоньков
 ├── extension/            # Код extension.dex (D8 --min-api 23), UI Material 3, вырезка клипов и клиент API
 ├── builder/              # CLI-сборщик на ПК для выпуска подписанного TikTok APK (--download / --input / --install)
 ├── neon-backend/         # Серверный API значков, объектное хранилище клипов (drg-ad-clips) и ИИ-анализ

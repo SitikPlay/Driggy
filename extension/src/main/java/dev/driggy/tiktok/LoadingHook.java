@@ -69,34 +69,7 @@ public final class LoadingHook {
     private LoadingHook() {}
 
     public static boolean draw(View targetView, Canvas targetCanvas) {
-        if (Boolean.TRUE.equals(DRY_RUN_GUARD.get())) {
-            return false;
-        }
-        try {
-            if (!isEligibleLoader(targetView, targetCanvas)) {
-                return false;
-            }
-            int w = targetView.getWidth();
-            int h = targetView.getHeight();
-            if (!originalWouldRender(targetView, w, h)) {
-                // Штатный индикатор скрыт/остановлен — оставляем управление без нашего рисунка,
-                // подавляя оригинальный пустой вызов.
-                return true;
-            }
-            drawExpressiveSpinner(
-                    targetCanvas,
-                    w * 0.5f,
-                    h * 0.5f,
-                    Math.min(w, h) * 0.36f,
-                    AccentHook.colour()
-            );
-            if (targetView.isShown()) {
-                targetView.postInvalidateOnAnimation();
-            }
-            return true;
-        } catch (Throwable ignored) {
-            return false;
-        }
+        return false;
     }
 
     private static boolean isEligibleLoader(View view, Canvas canvas) {

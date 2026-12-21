@@ -2,27 +2,23 @@
  * Driggy — модификация клиента TikTok для Android.
  * Copyright (C) 2026 Driggy Contributors
  *
- * Экран выбора региона написан независимо; использует каталог регионов из MargyT.
+ * Экран выбора региона написан независимо; использует каталог регионов Driggy.
  * Лицензия: GNU General Public License v3.0 or later (см. LICENSE и NOTICE.md).
  */
 package dev.driggy.tiktok;
 
 import android.app.Activity;
+import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
-import android.os.Build;
 import android.os.Bundle;
-import android.text.Editable;
-import android.text.TextWatcher;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.Window;
 import android.widget.AdapterView;
 import android.widget.BaseAdapter;
-import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
@@ -32,15 +28,23 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Полноэкранное окно выбора региона внутри TikTok (230 стран) в стиле Material 3 / TikTok.
- * Заменяет системное всплывающее диалоговое окно Android.
+ * Полноэкранный выбор региона внутри TikTok (230 стран), оформленный через единый слой тем {@link DriggyUiTheme}.
  */
 public final class DriggyRegionActivity extends Activity {
 
-    private DriggyMd3.Palette m3;
+    private DriggyUiTheme.Spec spec;
     private String activeIso;
+    private String searchQuery = "";
     private final List<RegionCatalog.RegionEntry> filtered = new ArrayList<RegionCatalog.RegionEntry>();
     private RegionAdapter adapter;
+    private final Runnable themeObserver = new Runnable() {
+        @Override
+        public void run() {
+            if (!isFinishing() && !isDestroyed()) {
+                renderScreen();
+            }
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -53,49 +57,73 @@ public final class DriggyRegionActivity extends Activity {
             super.onCreate(savedInstanceState);
 
             activeIso = DriggyConfig.regionIso();
-            m3 = DriggyMd3.Palette.build(this, skin.dark, AccentHook.colour());
-            configureSystemBars();
-
-            LinearLayout root = new LinearLayout(this);
-            root.setOrientation(LinearLayout.VERTICAL);
-            root.setBackgroundColor(m3.surface);
-            root.setFitsSystemWindows(true);
-
-            root.addView(buildTopBar());
-            root.addView(buildSearchBox());
-
-            ListView listView = new ListView(this);
-            listView.setDivider(null);
-            listView.setDividerHeight(0);
-            listView.setClipToPadding(false);
-            listView.setPadding(dp(16), dp(4), dp(16), dp(24));
-            adapter = new RegionAdapter();
-            listView.setAdapter(adapter);
-            applyFilter("");
-
-            listView.setOnItemClickListener(new AdapterView.OnItemClickListener() {
-                @Override
-                public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
-                    if (position >= 0 && position < filtered.size()) {
-                        selectRegion(filtered.get(position));
-                    }
-                }
-            });
-
-            root.addView(listView, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-            root.setLayoutAnimation(null);
-            root.setAlpha(0f);
-            root.setTranslationY(dp(18));
-            setContentView(root);
-            root.animate().alpha(1f).translationY(0f).setDuration(220L).start();
+            DriggyUiTheme.addThemeListener(themeObserver);
+            renderScreen();
         } catch (Throwable t) {
-            Log.e("DriggyUI", "Ошибка инициализации DriggyRegionActivity", t);
+            Log.e("DriggyUI", "Ошибка инициализации экрана выбора региона", t);
             try {
                 finish();
             } catch (Throwable ignored) {
             }
         }
+    }
+
+    @Override
+    protected void onDestroy() {
+        DriggyUiTheme.removeThemeListener(themeObserver);
+        super.onDestroy();
+    }
+
+    private void renderScreen() {
+        spec = DriggyUiTheme.resolve(this);
+        DriggyUiTheme.configureSystemBars(this, spec);
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(spec.surface);
+        root.setFitsSystemWindows(true);
+
+        root.addView(buildTopBar());
+
+        LinearLayout searchWrap = new LinearLayout(this);
+        searchWrap.setOrientation(LinearLayout.VERTICAL);
+        searchWrap.setPadding(dp(16), dp(2), dp(16), dp(6));
+        searchWrap.addView(DriggyUiTheme.makeSearchField(
+                this,
+                spec,
+                "Поиск страны или кода (nl, us, kz)",
+                searchQuery,
+                new DriggyUiTheme.SearchListener() {
+                    @Override
+                    public void onQueryChanged(String query) {
+                        searchQuery = query != null ? query : "";
+                        applyFilter(searchQuery);
+                    }
+                }
+        ));
+        root.addView(searchWrap);
+
+        ListView listView = new ListView(this);
+        listView.setDivider(null);
+        listView.setDividerHeight(0);
+        listView.setClipToPadding(false);
+        listView.setPadding(dp(16), dp(4), dp(16), dp(24));
+        adapter = new RegionAdapter();
+        listView.setAdapter(adapter);
+        applyFilter(searchQuery);
+
+        listView.setOnItemClickListener(new AdapterView.OnItemClickListener() {
+            @Override
+            public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
+                if (position >= 0 && position < filtered.size()) {
+                    selectRegion(filtered.get(position));
+                }
+            }
+        });
+
+        root.addView(listView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        setContentView(root);
     }
 
     private void selectRegion(RegionCatalog.RegionEntry picked) {
@@ -105,66 +133,54 @@ public final class DriggyRegionActivity extends Activity {
         overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out);
     }
 
-    private void configureSystemBars() {
-        Window window = getWindow();
-        if (window == null) return;
-        window.setStatusBarColor(m3.surface);
-        window.setNavigationBarColor(m3.surface);
-        if (Build.VERSION.SDK_INT >= 23) {
-            View decor = window.getDecorView();
-            int vis = decor.getSystemUiVisibility();
-            if (!m3.dark) {
-                decor.setSystemUiVisibility(vis | View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
-            } else {
-                decor.setSystemUiVisibility(vis & ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
-            }
-        }
-    }
-
     private View buildTopBar() {
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(16), dp(10), dp(16), dp(8));
+        bar.setPadding(dp(12), dp(10), dp(16), dp(8));
 
-        DriggyMd3.ShapeView backBtn = new DriggyMd3.ShapeView(
+        View backBtn = DriggyUiTheme.makeIconBadge(
                 this,
-                m3.expressive ? DriggyMd3.ShapeKind.SQUIRCLE : DriggyMd3.ShapeKind.SOFT_HEX,
-                m3.surfaceContainer,
-                0,
-                DriggyMd3.GlyphKind.BACK,
-                m3.onSurface
+                spec,
+                DriggyUiTheme.IconKind.BACK,
+                spec.standard ? Color.TRANSPARENT : spec.cardAlt,
+                spec.text,
+                40
         );
-        backBtn.setOnClickListener(new View.OnClickListener() {
+        LinearLayout backWrap = new LinearLayout(this);
+        backWrap.setGravity(Gravity.CENTER);
+        backWrap.setMinimumWidth(dp(48));
+        backWrap.setMinimumHeight(dp(48));
+        backWrap.addView(backBtn, new LinearLayout.LayoutParams(dp(spec.standard ? 24 : 40), dp(spec.standard ? 24 : 40)));
+        backWrap.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 finish();
             }
         });
-        DriggyMd3.attachPressMotion(backBtn);
-        bar.addView(backBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        bar.addView(backWrap, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
         LinearLayout titles = new LinearLayout(this);
         titles.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        tLp.leftMargin = dp(14);
+        tLp.leftMargin = dp(8);
 
         TextView title = new TextView(this);
         title.setText("Выбор региона");
-        title.setTextColor(m3.onSurface);
+        title.setTextColor(spec.text);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f);
         title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         titles.addView(title);
 
         TextView sub = new TextView(this);
-        sub.setText(RegionCatalog.ENTRIES.length + " стран  •  локальный SIM и MCC/MNC");
-        sub.setTextColor(m3.onSurfaceVariant);
-        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        sub.setText(RegionCatalog.ENTRIES.length + " стран • меняется локально");
+        sub.setTextColor(spec.mutedText);
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         titles.addView(sub);
 
         bar.addView(titles, tLp);
         if (DriggyConfig.isRegionEnabled()) {
-            TextView resetBtn = DriggyMd3.makeTonalButton(this, m3, "Сбросить", new View.OnClickListener() {
+            TextView resetBtn = DriggyUiTheme.makeTonalButton(this, spec, "Сбросить", new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
                     DriggyConfig.setRegionEnabled(false);
@@ -181,70 +197,6 @@ public final class DriggyRegionActivity extends Activity {
         return bar;
     }
 
-    private View buildSearchBox() {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.HORIZONTAL);
-        box.setGravity(Gravity.CENTER_VERTICAL);
-        box.setPadding(dp(14), dp(4), dp(12), dp(4));
-
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(m3.surfaceContainerLow);
-        bg.setCornerRadius(dp(m3.expressive ? 24 : 12));
-        bg.setStroke(Math.max(1, dp(1)), m3.outlineVariant);
-        box.setBackground(bg);
-
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.leftMargin = dp(16);
-        lp.rightMargin = dp(16);
-        lp.bottomMargin = dp(10);
-        box.setLayoutParams(lp);
-
-        final EditText search = new EditText(this);
-        search.setBackground(null);
-        search.setHint("Поиск по стране, ISO (nl, us, kz) или оператору");
-        search.setHintTextColor(m3.onSurfaceVariant);
-        search.setTextColor(m3.onSurface);
-        search.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
-        search.setSingleLine(true);
-        search.setPadding(dp(4), dp(10), dp(8), dp(10));
-        box.addView(search, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        final TextView clearBtn = new TextView(this);
-        clearBtn.setText("✕");
-        clearBtn.setTextColor(m3.onSurfaceVariant);
-        clearBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
-        clearBtn.setMinWidth(dp(48));
-        clearBtn.setMinHeight(dp(48));
-        clearBtn.setGravity(Gravity.CENTER);
-        clearBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
-        clearBtn.setVisibility(View.GONE);
-        clearBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                search.setText("");
-            }
-        });
-        box.addView(clearBtn);
-
-        search.addTextChangedListener(new TextWatcher() {
-            @Override
-            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-
-            @Override
-            public void onTextChanged(CharSequence s, int start, int before, int count) {}
-
-            @Override
-            public void afterTextChanged(Editable s) {
-                String q = s.toString();
-                clearBtn.setVisibility(q.isEmpty() ? View.GONE : View.VISIBLE);
-                applyFilter(q);
-            }
-        });
-
-        return box;
-    }
-
     private void applyFilter(String queryRaw) {
         String q = queryRaw == null ? "" : queryRaw.trim().toLowerCase(Locale.ROOT);
         filtered.clear();
@@ -257,7 +209,9 @@ public final class DriggyRegionActivity extends Activity {
                 filtered.add(entry);
             }
         }
-        adapter.notifyDataSetChanged();
+        if (adapter != null) {
+            adapter.notifyDataSetChanged();
+        }
     }
 
     private final class RegionAdapter extends BaseAdapter {
@@ -281,43 +235,35 @@ public final class DriggyRegionActivity extends Activity {
             RegionCatalog.RegionEntry entry = filtered.get(position);
             boolean selected = entry.iso.equalsIgnoreCase(activeIso);
 
+            LinearLayout container = new LinearLayout(DriggyRegionActivity.this);
+            container.setOrientation(LinearLayout.VERTICAL);
+            container.setPadding(0, 0, 0, dp(spec.standard ? 2 : 3));
+
             LinearLayout row = new LinearLayout(DriggyRegionActivity.this);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(dp(14), dp(11), dp(14), dp(11));
-
-            int outerRadius = m3.expressive ? 20 : 12;
-            int innerRadius = m3.expressive ? 6 : 2;
-            row.setBackground(DriggyMd3.groupedCardDrawable(
+            row.setMinimumHeight(dp(56));
+            row.setPadding(dp(14), dp(10), dp(14), dp(10));
+            row.setBackground(DriggyUiTheme.makeGroupedRowBackground(
+                    DriggyRegionActivity.this,
+                    spec,
                     position,
                     filtered.size(),
-                    selected ? m3.primaryContainer : m3.surfaceContainerLow,
-                    selected ? m3.primary : m3.outlineVariant,
-                    density(),
-                    outerRadius,
-                    innerRadius
+                    selected
             ));
-
-            LinearLayout.LayoutParams wrapLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            wrapLp.bottomMargin = dp(3);
-
-            LinearLayout container = new LinearLayout(DriggyRegionActivity.this);
-            container.setOrientation(LinearLayout.VERTICAL);
-            container.setPadding(0, 0, 0, dp(3));
 
             TextView badge = new TextView(DriggyRegionActivity.this);
             String flag = RegionCatalog.flagEmoji(entry.iso);
             badge.setText(flag.isEmpty() ? entry.iso.toUpperCase(Locale.ROOT) : flag);
             badge.setGravity(Gravity.CENTER);
-            badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, flag.isEmpty() ? 12.5f : 21f);
+            badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, flag.isEmpty() ? 12.5f : 20f);
             badge.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
-            badge.setTextColor(selected ? m3.onPrimaryContainer : m3.onSecondaryContainer);
+            badge.setTextColor(selected ? spec.onPrimaryContainer : spec.text);
             GradientDrawable badgeBg = new GradientDrawable();
-            badgeBg.setColor(selected ? m3.primaryContainer : m3.surfaceContainer);
-            badgeBg.setCornerRadius(dp(m3.expressive ? 14 : 10));
+            badgeBg.setColor(selected ? spec.primaryContainer : spec.cardAlt);
+            badgeBg.setCornerRadius(dp(spec.standard ? 10 : 20));
             badge.setBackground(badgeBg);
-            row.addView(badge, new LinearLayout.LayoutParams(dp(42), dp(42)));
+            row.addView(badge, new LinearLayout.LayoutParams(dp(40), dp(40)));
 
             LinearLayout col = new LinearLayout(DriggyRegionActivity.this);
             col.setOrientation(LinearLayout.VERTICAL);
@@ -327,41 +273,37 @@ public final class DriggyRegionActivity extends Activity {
 
             TextView name = new TextView(DriggyRegionActivity.this);
             name.setText(entry.displayName + " (" + entry.iso.toUpperCase(Locale.ROOT) + ")");
-            name.setTextColor(selected ? m3.onPrimaryContainer : m3.onSurface);
+            name.setTextColor(selected ? spec.onPrimaryContainer : spec.text);
             name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
             name.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
             col.addView(name);
 
             TextView meta = new TextView(DriggyRegionActivity.this);
-            meta.setText(entry.carrier + "  •  MCC/MNC: " + entry.mccmnc);
-            meta.setTextColor(selected ? m3.onPrimaryContainer : m3.onSurfaceVariant);
-            meta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            meta.setText(entry.carrier);
+            meta.setTextColor(selected ? spec.onPrimaryContainer : spec.mutedText);
+            meta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
             col.addView(meta);
             row.addView(col, colLp);
 
             if (selected) {
-                DriggyMd3.ShapeView check = new DriggyMd3.ShapeView(
+                View check = DriggyUiTheme.makeIconBadge(
                         DriggyRegionActivity.this,
-                        m3.expressive ? DriggyMd3.ShapeKind.SCALLOP : DriggyMd3.ShapeKind.SQUIRCLE,
-                        m3.primary,
-                        0,
-                        DriggyMd3.GlyphKind.CHECK,
-                        m3.onPrimary
+                        spec,
+                        DriggyUiTheme.IconKind.CHECK,
+                        spec.accent,
+                        spec.onAccent,
+                        28
                 );
-                row.addView(check, new LinearLayout.LayoutParams(dp(30), dp(30)));
+                row.addView(check, new LinearLayout.LayoutParams(dp(28), dp(28)));
             }
 
-            container.addView(row, wrapLp);
-            DriggyMd3.attachPressMotion(row);
+            container.addView(row, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             return container;
         }
     }
 
-    private float density() {
-        return getResources().getDisplayMetrics().density;
-    }
-
     private int dp(int value) {
-        return Math.round(value * density());
+        return DriggyUiTheme.dp(this, value);
     }
 }

@@ -39,6 +39,8 @@ object FeedFilterPatch : BytecodePatch {
     private const val SEARCH_LIST = "Lcom/ss/android/ugc/aweme/search/pages/result/topsearch/core/model/SearchMixFeedList;"
     private const val LIVE_ICON_GENERATOR = "Lcom/bytedance/tiktok/homepage/mainfragment/toolbar/LiveIconGenerator;"
     private const val TOOLBAR_ABILITY = "Lcom/bytedance/tiktok/homepage/mainfragment/ability/IMFToolBarAbility;"
+    private const val LIVE_SHOW_OBSERVER = "Lcom/bytedance/tiktok/homepage/mainfragment/toolbar/LiveIconGenerator\$show\$1;"
+    private const val LIVE_OUTER_SERVICE = "Lcom/ss/android/ugc/aweme/live/ILiveOuterService;"
     private const val LIST = "Ljava/util/List;"
     private const val HOOK = "Ldev/driggy/tiktok/FeedHook;"
 
@@ -99,7 +101,7 @@ object FeedFilterPatch : BytecodePatch {
                             (method.name == "LJIIJ" || method.name in enableMethodNames)
                         val isVisibilitySetter = (method.accessFlags and AccessFlags.STATIC.value) == 0 &&
                             params == listOf("Z") && method.returnType == "V" &&
-                            callsMethodOwner(impl, TOOLBAR_ABILITY)
+                            isTopLiveVisibilitySetter(impl)
 
                         if (isEnableGate) {
                             injectHideTopLivePrologue(impl)?.let {
@@ -172,9 +174,10 @@ object FeedFilterPatch : BytecodePatch {
         return PatchOutcome(
             patchId = id,
             patchName = name,
-            status = PatchOutcome.Status.APPLIED,
+            status = if (tl > 0) PatchOutcome.Status.APPLIED else PatchOutcome.Status.WARNING_PARTIAL,
             replacements = g + f + tl,
             details = "FeedItemList.getItems=$g, прямых чтений полей=$f, TopLIVE-хуков=$tl",
+            missingFingerprints = if (tl > 0) emptyList() else listOf(fpTopLive.name),
         )
     }
 
@@ -193,12 +196,20 @@ object FeedFilterPatch : BytecodePatch {
         return names
     }
 
-    private fun callsMethodOwner(impl: MethodImplementation, ownerPrefix: String): Boolean {
+    private fun isTopLiveVisibilitySetter(impl: MethodImplementation): Boolean {
+        // В 48.3.3 show(boolean) больше не вызывает IMFToolBarAbility.
+        // Отличаем его от других методов (Z)V по наблюдателю show и вызову сервиса LIVE.
+        var createsShowObserver = false
+        var callsLiveService = false
         for (insn in impl.instructions) {
             val mr = (insn as? ReferenceInstruction)?.reference as? MethodReference ?: continue
-            if (mr.definingClass == ownerPrefix) return true
+            when (mr.definingClass) {
+                TOOLBAR_ABILITY -> return true
+                LIVE_SHOW_OBSERVER -> if (mr.name == "<init>") createsShowObserver = true
+                LIVE_OUTER_SERVICE -> callsLiveService = true
+            }
         }
-        return false
+        return createsShowObserver && callsLiveService
     }
 
     private fun injectHideTopLivePrologue(impl: MethodImplementation): MutableMethodImplementation? {

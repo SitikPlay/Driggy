@@ -339,6 +339,68 @@ class AxmlEditor private constructor(
         )
     }
 
+    fun ensureUsesPermission(permissionName: String) {
+        val manifest = elements("manifest").firstOrNull()
+            ?: error("В AndroidManifest.xml не найден тег <manifest>.")
+        val exists = elements("uses-permission").any { attrString(it, "name") == permissionName }
+        if (exists) return
+
+        val node = makeElement("uses-permission")
+        setAttrString(node, "name", permissionName)
+        insertInto(manifest, listOf(node, closeElement(node)))
+    }
+
+    fun ensureService(
+        className: String,
+        permission: String? = null,
+        exported: Boolean = false,
+    ) {
+        val app = elements("application").firstOrNull()
+            ?: error("В AndroidManifest.xml не найден тег <application>.")
+        val exists = elements("service").any { attrString(it, "name") == className }
+        if (exists) return
+
+        val service = makeElement("service")
+        setAttrString(service, "name", className)
+        if (!permission.isNullOrBlank()) {
+            setAttrString(service, "permission", permission)
+        }
+        setAttrBool(service, "exported", exported)
+        insertInto(app, listOf(service, closeElement(service)))
+    }
+
+    fun ensureReceiver(
+        className: String,
+        exported: Boolean = false,
+        enabled: Boolean = true,
+        intentActions: List<String> = emptyList(),
+    ) {
+        val app = elements("application").firstOrNull()
+            ?: error("В AndroidManifest.xml не найден тег <application>.")
+        val exists = elements("receiver").any { attrString(it, "name") == className }
+        if (exists) return
+
+        val receiver = makeElement("receiver")
+        setAttrString(receiver, "name", className)
+        setAttrBool(receiver, "enabled", enabled)
+        setAttrBool(receiver, "exported", exported)
+
+        val subtree = mutableListOf<Node>(receiver)
+        if (intentActions.isNotEmpty()) {
+            val filter = makeElement("intent-filter")
+            subtree += filter
+            for (actionName in intentActions) {
+                val action = makeElement("action")
+                setAttrString(action, "name", actionName)
+                subtree += action
+                subtree += closeElement(action)
+            }
+            subtree += closeElement(filter)
+        }
+        subtree += closeElement(receiver)
+        insertInto(app, subtree)
+    }
+
     fun build(): ByteArray {
         val body = ByteArrayOutputStream()
         body.write(pool.build())
@@ -781,9 +843,12 @@ class AxmlEditor private constructor(
             "label" to 0x01010001,
             "icon" to 0x01010002,
             "name" to 0x01010003,
+            "permission" to 0x01010006,
             "enabled" to 0x0101000e,
             "exported" to 0x01010010,
+            "process" to 0x01010011,
             "authorities" to 0x01010018,
+            "priority" to 0x0101001c,
             "launchMode" to 0x0101001d,
             "configChanges" to 0x0101001f,
             "value" to 0x01010024,

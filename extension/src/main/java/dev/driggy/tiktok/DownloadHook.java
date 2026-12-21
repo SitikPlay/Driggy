@@ -150,19 +150,20 @@ public final class DownloadHook {
             this.cacheSalt = cacheSalt;
         }
 
-        String optionTitle(boolean isBest) {
+        String optionTitle(int index, int videoCount) {
             if (isAudioOnly) {
                 return "Только звук";
             }
-            if (isBest) {
-                return shortSide > 0
-                        ? ("Лучшее · " + shortSide + "p")
-                        : "Лучшее качество";
+            if (videoCount <= 1 || index == 0) {
+                return "Высокое качество";
             }
-            if (shortSide > 0) {
-                return shortSide + "p";
+            if (videoCount >= 3 && index == videoCount - 1) {
+                return "Низкое качество";
             }
-            return "Видео";
+            if (videoCount == 2 && index == 1) {
+                return shortSide < 540 && shortSide > 0 ? "Низкое качество" : "Среднее качество";
+            }
+            return "Среднее качество";
         }
 
         String optionSubtitle() {
@@ -170,37 +171,17 @@ public final class DownloadHook {
                 if (audioLabel != null && !audioLabel.isEmpty()) {
                     return audioLabel;
                 }
-                return hasDeliverableUrls(urlModel) ? "MP3 · звуковая дорожка" : "M4A · извлечь из видео";
+                return "Звуковая дорожка";
             }
-            List<String> parts = new ArrayList<String>();
-            parts.add("MP4");
-            if (codec != null && !codec.isEmpty()) {
-                parts.add(codec);
-            }
-            if (fps >= 45L) {
-                parts.add(fps + " fps");
-            }
+            StringBuilder joined = new StringBuilder("Видео");
             if (sizeBytes > 0L) {
                 double mb = sizeBytes / (1024.0 * 1024.0);
+                joined.append(" · ");
                 if (mb >= 0.1) {
-                    parts.add(String.format(Locale.US, "%.1f МБ", mb));
+                    joined.append(String.format(Locale.US, "%.1f МБ", mb));
                 } else {
-                    parts.add(Math.max(1L, sizeBytes / 1024L) + " КБ");
+                    joined.append(Math.max(1L, sizeBytes / 1024L)).append(" КБ");
                 }
-            } else if (bitRate > 0) {
-                int kbps = Math.max(1, bitRate / 1000);
-                if (kbps >= 1000) {
-                    parts.add(String.format(Locale.US, "%.1f Мбит/с", kbps / 1000.0));
-                } else {
-                    parts.add(kbps + " кбит/с");
-                }
-            } else if (width > 0 && height > 0) {
-                parts.add(width + "×" + height);
-            }
-            StringBuilder joined = new StringBuilder();
-            for (int i = 0; i < parts.size(); i++) {
-                if (i > 0) joined.append(" · ");
-                joined.append(parts.get(i));
             }
             return joined.toString();
         }
@@ -343,18 +324,18 @@ public final class DownloadHook {
         }
     }
 
-    private static final class M3RadioDot extends View {
+    private static final class ThemedRadioDot extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final float density;
         private int activeColor;
         private int inactiveColor;
         private boolean selected;
 
-        M3RadioDot(Activity activity, DriggyMd3.Palette m3, boolean selected) {
+        ThemedRadioDot(Activity activity, DriggyUiTheme.Spec spec, boolean selected) {
             super(activity);
             this.density = activity.getResources().getDisplayMetrics().density;
-            this.activeColor = m3.primary;
-            this.inactiveColor = m3.outline;
+            this.activeColor = spec.accent;
+            this.inactiveColor = spec.stroke;
             this.selected = selected;
         }
 
@@ -386,14 +367,6 @@ public final class DownloadHook {
         }
     }
 
-    private static final DriggyMd3.ShapeKind[] QUALITY_SHAPES = new DriggyMd3.ShapeKind[]{
-            DriggyMd3.ShapeKind.CLOVER,
-            DriggyMd3.ShapeKind.SOFT_HEX,
-            DriggyMd3.ShapeKind.SCALLOP,
-            DriggyMd3.ShapeKind.GEM,
-            DriggyMd3.ShapeKind.SQUIRCLE
-    };
-
     private static void showQualityPickerSheet(
             final Object baseAction,
             final Activity activity,
@@ -403,11 +376,13 @@ public final class DownloadHook {
             final List<Mp4Option> options
     ) {
         try {
-            final DriggyMd3.Palette m3 = DriggyMd3.currentPalette(activity);
-            final float density = activity.getResources().getDisplayMetrics().density;
+            final DriggyUiTheme.Spec spec = DriggyUiTheme.resolve(activity);
             final int count = options.size();
-            final float outerDp = m3.expressive ? 18f : 12f;
-            final float innerDp = m3.expressive ? 6f : 2f;
+            int videoCountCalc = 0;
+            for (Mp4Option o : options) {
+                if (!o.isAudioOnly) videoCountCalc++;
+            }
+            final int videoCount = videoCountCalc;
 
             final int[] selectedIndex = new int[]{0};
             final boolean[] noWatermarkChoice = new boolean[]{DriggyConfig.noWatermark()};
@@ -422,35 +397,35 @@ public final class DownloadHook {
             headerRow.setGravity(Gravity.CENTER_VERTICAL);
             LinearLayout.LayoutParams hdrLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            hdrLp.bottomMargin = DriggyMd3.dp(activity, 10);
+            hdrLp.bottomMargin = DriggyUiTheme.dp(activity, 12);
 
-            DriggyMd3.ShapeView heroShape = new DriggyMd3.ShapeView(
+            View heroBadge = DriggyUiTheme.makeIconBadge(
                     activity,
-                    m3.expressive ? DriggyMd3.ShapeKind.SCALLOP : DriggyMd3.ShapeKind.SQUIRCLE,
-                    m3.primaryContainer,
-                    0,
-                    DriggyMd3.GlyphKind.DOWNLOAD,
-                    m3.onPrimaryContainer
+                    spec,
+                    DriggyUiTheme.IconKind.DOWNLOAD,
+                    spec.primaryContainer,
+                    spec.onPrimaryContainer,
+                    40
             );
-            headerRow.addView(heroShape, new LinearLayout.LayoutParams(
-                    DriggyMd3.dp(activity, 36), DriggyMd3.dp(activity, 36)));
+            headerRow.addView(heroBadge, new LinearLayout.LayoutParams(
+                    DriggyUiTheme.dp(activity, 40), DriggyUiTheme.dp(activity, 40)));
 
             LinearLayout hdrTextCol = new LinearLayout(activity);
             hdrTextCol.setOrientation(LinearLayout.VERTICAL);
             LinearLayout.LayoutParams hdrTextLp = new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            hdrTextLp.leftMargin = DriggyMd3.dp(activity, 10);
+            hdrTextLp.leftMargin = DriggyUiTheme.dp(activity, 12);
 
             TextView titleTv = new TextView(activity);
-            titleTv.setText("Сохранить медиа");
-            titleTv.setTextColor(m3.onSurface);
+            titleTv.setText("Сохранить");
+            titleTv.setTextColor(spec.text);
             titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f);
             titleTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
             hdrTextCol.addView(titleTv);
 
             final TextView subtitleTv = new TextView(activity);
-            subtitleTv.setTextColor(m3.onSurfaceVariant);
-            subtitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            subtitleTv.setTextColor(spec.mutedText);
+            subtitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
             subtitleTv.setSingleLine(true);
             subtitleTv.setEllipsize(TextUtils.TruncateAt.END);
             hdrTextCol.addView(subtitleTv);
@@ -460,69 +435,71 @@ public final class DownloadHook {
             LinearLayout wmRow = new LinearLayout(activity);
             wmRow.setOrientation(LinearLayout.HORIZONTAL);
             wmRow.setGravity(Gravity.CENTER_VERTICAL);
-            wmRow.setMinimumHeight(DriggyMd3.dp(activity, 44));
+            wmRow.setMinimumHeight(DriggyUiTheme.dp(activity, 48));
             wmRow.setPadding(
-                    DriggyMd3.dp(activity, 12),
-                    DriggyMd3.dp(activity, 6),
-                    DriggyMd3.dp(activity, 12),
-                    DriggyMd3.dp(activity, 6)
+                    DriggyUiTheme.dp(activity, 12),
+                    DriggyUiTheme.dp(activity, 8),
+                    DriggyUiTheme.dp(activity, 12),
+                    DriggyUiTheme.dp(activity, 8)
             );
             GradientDrawable wmBg = new GradientDrawable();
-            wmBg.setColor(m3.surfaceContainer);
-            wmBg.setCornerRadius(DriggyMd3.dp(activity, m3.expressive ? 16 : 12));
+            wmBg.setColor(spec.cardAlt);
+            wmBg.setCornerRadius(DriggyUiTheme.dp(activity, spec.smallRadiusDp));
+            wmBg.setStroke(Math.max(1, DriggyUiTheme.dp(activity, 1)), spec.stroke);
             wmRow.setBackground(wmBg);
             LinearLayout.LayoutParams wmLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            wmLp.bottomMargin = DriggyMd3.dp(activity, 8);
-
-            final DriggyMd3.ShapeView wmBadge = new DriggyMd3.ShapeView(
-                    activity,
-                    m3.expressive ? DriggyMd3.ShapeKind.SOFT_HEX : DriggyMd3.ShapeKind.SQUIRCLE,
-                    noWatermarkChoice[0] ? m3.primaryContainer : m3.secondaryContainer,
-                    0,
-                    DriggyMd3.GlyphKind.SHIELD,
-                    noWatermarkChoice[0] ? m3.onPrimaryContainer : m3.onSecondaryContainer
-            );
-            wmRow.addView(wmBadge, new LinearLayout.LayoutParams(
-                    DriggyMd3.dp(activity, 28), DriggyMd3.dp(activity, 28)));
+            wmLp.bottomMargin = DriggyUiTheme.dp(activity, 10);
 
             TextView wmLabel = new TextView(activity);
             wmLabel.setText("Без водяного знака");
-            wmLabel.setTextColor(m3.onSurface);
-            wmLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+            wmLabel.setTextColor(spec.text);
+            wmLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
             wmLabel.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-            LinearLayout.LayoutParams wmTextLp = new LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            wmTextLp.leftMargin = DriggyMd3.dp(activity, 10);
-            wmRow.addView(wmLabel, wmTextLp);
+            wmRow.addView(wmLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-            final DriggyMd3.M3SwitchView wmSwitch = new DriggyMd3.M3SwitchView(
-                    activity, m3, noWatermarkChoice[0]);
-            wmRow.addView(wmSwitch);
-            body.addView(wmRow, wmLp);
-
-            LinearLayout listContainer = new LinearLayout(activity);
-            listContainer.setOrientation(LinearLayout.VERTICAL);
-
-            final LinearLayout[] rowViews = new LinearLayout[count];
-            final DriggyMd3.ShapeView[] shapeViews = new DriggyMd3.ShapeView[count];
-            final M3RadioDot[] radioViews = new M3RadioDot[count];
-            final TextView[] rowTitleViews = new TextView[count];
-            final TextView[] rowSubViews = new TextView[count];
+            final View[] wmSwitchHolder = new View[1];
 
             final Runnable updateHeaderSubtitle = new Runnable() {
                 @Override
                 public void run() {
                     Mp4Option cur = options.get(selectedIndex[0]);
                     if (cur.isAudioOnly) {
-                        subtitleTv.setText("Звуковая дорожка · в папку Music/Driggy");
+                        subtitleTv.setText("Только звук · в папку Music/Driggy");
                     } else if (noWatermarkChoice[0]) {
-                        subtitleTv.setText("Видео (MP4) или звук · без логотипа TikTok");
+                        subtitleTv.setText("Видео без логотипа TikTok");
                     } else {
-                        subtitleTv.setText("Оригинал TikTok · с водяным знаком");
+                        subtitleTv.setText("Видео с логотипом TikTok");
                     }
                 }
             };
+
+            View wmSwitch = DriggyUiTheme.makeToggle(activity, spec, noWatermarkChoice[0], new DriggyUiTheme.ToggleListener() {
+                @Override
+                public void onChanged(boolean checked) {
+                    noWatermarkChoice[0] = checked;
+                    updateHeaderSubtitle.run();
+                }
+            });
+            wmSwitchHolder[0] = wmSwitch;
+            wmRow.addView(wmSwitch);
+            wmRow.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    noWatermarkChoice[0] = !noWatermarkChoice[0];
+                    DriggyUiTheme.setToggleChecked(wmSwitchHolder[0], noWatermarkChoice[0], true);
+                    updateHeaderSubtitle.run();
+                }
+            });
+            body.addView(wmRow, wmLp);
+
+            LinearLayout listContainer = new LinearLayout(activity);
+            listContainer.setOrientation(LinearLayout.VERTICAL);
+
+            final LinearLayout[] rowViews = new LinearLayout[count];
+            final ThemedRadioDot[] radioViews = new ThemedRadioDot[count];
+            final TextView[] rowTitleViews = new TextView[count];
+            final TextView[] rowSubViews = new TextView[count];
 
             final Runnable applySelectionStyles = new Runnable() {
                 @Override
@@ -530,28 +507,11 @@ public final class DownloadHook {
                     int sel = selectedIndex[0];
                     for (int idx = 0; idx < count; idx++) {
                         boolean active = (idx == sel);
-                        Mp4Option opt = options.get(idx);
-                        int fill = active ? m3.primaryContainer : m3.surfaceContainerLow;
-                        int titleClr = active ? m3.onPrimaryContainer : m3.onSurface;
-                        int subClr = active ? m3.onPrimaryContainer : m3.onSurfaceVariant;
-                        DriggyMd3.ShapeKind sk = opt.isAudioOnly
-                                ? (m3.expressive ? DriggyMd3.ShapeKind.GEM : DriggyMd3.ShapeKind.SQUIRCLE)
-                                : (m3.expressive
-                                        ? QUALITY_SHAPES[idx % QUALITY_SHAPES.length]
-                                        : DriggyMd3.ShapeKind.SQUIRCLE);
-                        DriggyMd3.GlyphKind baseGlyph = opt.isAudioOnly
-                                ? DriggyMd3.GlyphKind.MIC
-                                : DriggyMd3.GlyphKind.DOWNLOAD;
-                        rowViews[idx].setBackground(DriggyMd3.groupedCardDrawable(
-                                idx, count, fill, 0, density, outerDp, innerDp));
-                        shapeViews[idx].configure(
-                                sk,
-                                active ? m3.primary : m3.secondaryContainer,
-                                0,
-                                active ? DriggyMd3.GlyphKind.CHECK : baseGlyph,
-                                active ? m3.onPrimary : m3.onSecondaryContainer
-                        );
-                        radioViews[idx].setSelectedState(active, m3.primary, m3.outline);
+                        int titleClr = active ? spec.onPrimaryContainer : spec.text;
+                        int subClr = active ? spec.onPrimaryContainer : spec.mutedText;
+                        rowViews[idx].setBackground(DriggyUiTheme.makeGroupedRowBackground(
+                                activity, spec, idx, count, active));
+                        radioViews[idx].setSelectedState(active, spec.accent, spec.stroke);
                         rowTitleViews[idx].setTextColor(titleClr);
                         rowSubViews[idx].setTextColor(subClr);
                     }
@@ -559,71 +519,46 @@ public final class DownloadHook {
                 }
             };
 
-            wmSwitch.setOnCheckedChangeListener(new DriggyMd3.M3SwitchView.OnCheckedChangeListener() {
-                @Override
-                public void onCheckedChanged(DriggyMd3.M3SwitchView view, boolean isChecked) {
-                    noWatermarkChoice[0] = isChecked;
-                    wmBadge.configure(
-                            m3.expressive ? DriggyMd3.ShapeKind.SOFT_HEX : DriggyMd3.ShapeKind.SQUIRCLE,
-                            isChecked ? m3.primaryContainer : m3.secondaryContainer,
-                            0,
-                            DriggyMd3.GlyphKind.SHIELD,
-                            isChecked ? m3.onPrimaryContainer : m3.onSecondaryContainer
-                    );
-                    updateHeaderSubtitle.run();
-                }
-            });
-            wmRow.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    wmSwitch.toggle();
-                }
-            });
-
+            int vidIdx = 0;
             for (int i = 0; i < count; i++) {
                 final int rowIdx = i;
                 final Mp4Option opt = options.get(i);
-                final boolean isBest = (!opt.isAudioOnly && i == 0);
-                final DriggyMd3.ShapeKind sk = opt.isAudioOnly
-                        ? (m3.expressive ? DriggyMd3.ShapeKind.GEM : DriggyMd3.ShapeKind.SQUIRCLE)
-                        : (m3.expressive
-                                ? QUALITY_SHAPES[i % QUALITY_SHAPES.length]
-                                : DriggyMd3.ShapeKind.SQUIRCLE);
+                final int curVidIdx = opt.isAudioOnly ? -1 : vidIdx++;
 
                 LinearLayout row = new LinearLayout(activity);
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setMinimumHeight(DriggyMd3.dp(activity, 46));
+                row.setMinimumHeight(DriggyUiTheme.dp(activity, 52));
                 row.setPadding(
-                        DriggyMd3.dp(activity, 10),
-                        DriggyMd3.dp(activity, 6),
-                        DriggyMd3.dp(activity, 12),
-                        DriggyMd3.dp(activity, 6)
+                        DriggyUiTheme.dp(activity, 12),
+                        DriggyUiTheme.dp(activity, 8),
+                        DriggyUiTheme.dp(activity, 14),
+                        DriggyUiTheme.dp(activity, 8)
                 );
 
-                final DriggyMd3.ShapeView shapeBadge = new DriggyMd3.ShapeView(
+                View badge = DriggyUiTheme.makeIconBadge(
                         activity,
-                        sk,
-                        m3.secondaryContainer,
-                        0,
-                        opt.isAudioOnly ? DriggyMd3.GlyphKind.MIC : DriggyMd3.GlyphKind.DOWNLOAD,
-                        m3.onSecondaryContainer
+                        spec,
+                        opt.isAudioOnly ? DriggyUiTheme.IconKind.MIC : DriggyUiTheme.IconKind.DOWNLOAD,
+                        spec.secondaryContainer,
+                        spec.onSecondaryContainer,
+                        36
                 );
-                row.addView(shapeBadge, new LinearLayout.LayoutParams(
-                        DriggyMd3.dp(activity, 32), DriggyMd3.dp(activity, 32)));
+                row.addView(badge, new LinearLayout.LayoutParams(
+                        DriggyUiTheme.dp(activity, 36), DriggyUiTheme.dp(activity, 36)));
 
                 LinearLayout textCol = new LinearLayout(activity);
                 textCol.setOrientation(LinearLayout.VERTICAL);
                 LinearLayout.LayoutParams textLp = new LinearLayout.LayoutParams(
                         0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-                textLp.leftMargin = DriggyMd3.dp(activity, 10);
-                textLp.rightMargin = DriggyMd3.dp(activity, 8);
+                textLp.leftMargin = DriggyUiTheme.dp(activity, 12);
+                textLp.rightMargin = DriggyUiTheme.dp(activity, 8);
 
                 TextView rTitleTv = new TextView(activity);
-                rTitleTv.setText(opt.optionTitle(isBest));
+                rTitleTv.setText(opt.optionTitle(curVidIdx, videoCount));
                 rTitleTv.setSingleLine(true);
                 rTitleTv.setEllipsize(TextUtils.TruncateAt.END);
-                rTitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+                rTitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
                 rTitleTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
                 textCol.addView(rTitleTv);
 
@@ -631,13 +566,13 @@ public final class DownloadHook {
                 rSubTv.setText(opt.optionSubtitle());
                 rSubTv.setSingleLine(true);
                 rSubTv.setEllipsize(TextUtils.TruncateAt.END);
-                rSubTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                rSubTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
                 textCol.addView(rSubTv);
                 row.addView(textCol, textLp);
 
-                M3RadioDot radio = new M3RadioDot(activity, m3, i == selectedIndex[0]);
+                ThemedRadioDot radio = new ThemedRadioDot(activity, spec, i == selectedIndex[0]);
                 row.addView(radio, new LinearLayout.LayoutParams(
-                        DriggyMd3.dp(activity, 18), DriggyMd3.dp(activity, 18)));
+                        DriggyUiTheme.dp(activity, 20), DriggyUiTheme.dp(activity, 20)));
 
                 row.setOnClickListener(new View.OnClickListener() {
                     @Override
@@ -645,24 +580,15 @@ public final class DownloadHook {
                         if (selectedIndex[0] != rowIdx) {
                             selectedIndex[0] = rowIdx;
                             applySelectionStyles.run();
-                            shapeBadge.animate().scaleX(1.10f).scaleY(1.10f).setDuration(90L)
-                                    .withEndAction(new Runnable() {
-                                        @Override
-                                        public void run() {
-                                            shapeBadge.animate().scaleX(1f).scaleY(1f).setDuration(130L).start();
-                                        }
-                                    }).start();
                         }
                     }
                 });
-                DriggyMd3.attachPressMotion(row);
 
                 LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                rowLp.bottomMargin = (i == count - 1) ? 0 : DriggyMd3.dp(activity, 2);
+                rowLp.bottomMargin = (i == count - 1) ? 0 : DriggyUiTheme.dp(activity, 2);
 
                 rowViews[i] = row;
-                shapeViews[i] = shapeBadge;
                 radioViews[i] = radio;
                 rowTitleViews[i] = rTitleTv;
                 rowSubViews[i] = rSubTv;
@@ -671,7 +597,7 @@ public final class DownloadHook {
 
             applySelectionStyles.run();
 
-            final int maxScrollPx = DriggyMd3.dp(activity, 184);
+            final int maxScrollPx = DriggyUiTheme.dp(activity, 220);
             ScrollView scroller = new ScrollView(activity) {
                 @Override
                 protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
@@ -698,9 +624,9 @@ public final class DownloadHook {
             actionsRow.setGravity(Gravity.CENTER_VERTICAL);
             LinearLayout.LayoutParams actionsLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            actionsLp.topMargin = DriggyMd3.dp(activity, 10);
+            actionsLp.topMargin = DriggyUiTheme.dp(activity, 12);
 
-            TextView cancelBtn = DriggyMd3.makeTonalButton(activity, m3, "Отмена", new View.OnClickListener() {
+            TextView cancelBtn = DriggyUiTheme.makeTonalButton(activity, spec, "Отмена", new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
                     if (sheetHolder[0] != null) {
@@ -710,11 +636,11 @@ public final class DownloadHook {
             });
             LinearLayout.LayoutParams cancelLp = new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            cancelLp.rightMargin = DriggyMd3.dp(activity, 8);
+            cancelLp.rightMargin = DriggyUiTheme.dp(activity, 8);
             actionsRow.addView(cancelBtn, cancelLp);
 
             final Mp4Option fallbackVideo = (!options.isEmpty() && !options.get(0).isAudioOnly) ? options.get(0) : null;
-            TextView saveBtn = DriggyMd3.makeFilledButton(activity, m3, "Скачать", new View.OnClickListener() {
+            TextView saveBtn = DriggyUiTheme.makePrimaryButton(activity, spec, "Скачать", new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
                     if (started[0]) return;
@@ -740,7 +666,7 @@ public final class DownloadHook {
             actionsRow.addView(saveBtn, saveLp);
             body.addView(actionsRow, actionsLp);
 
-            Dialog sheet = DriggyMd3.showM3BottomSheet(activity, m3, null, body);
+            Dialog sheet = DriggyUiTheme.showBottomSheet(activity, spec, null, body);
             sheetHolder[0] = sheet;
             if (sheet == null) {
                 if (fallbackVideo != null) {
@@ -801,7 +727,7 @@ public final class DownloadHook {
             final Mp4Option audioOption,
             final Mp4Option fallbackVideoOption
     ) {
-        DriggyMd3.showOverlaySnackbar(activity, "Сохраняем звук...", null, null);
+        DriggyUiTheme.showSnackbar(activity, "Сохраняем звук...");
         AUDIO_EXECUTOR.execute(new Runnable() {
             @Override
             public void run() {
@@ -866,13 +792,12 @@ public final class DownloadHook {
                     @Override
                     public void run() {
                         if (finalSaved != null) {
-                            DriggyMd3.showOverlaySnackbar(
+                            DriggyUiTheme.showSnackbar(
                                     activity,
-                                    "Звук сохранён: Music/Driggy/" + finalSaved,
-                                    null, null
+                                    "Звук сохранён: Music/Driggy/" + finalSaved
                             );
                         } else {
-                            DriggyMd3.showOverlaySnackbar(activity, finalErr, null, null);
+                            DriggyUiTheme.showSnackbar(activity, finalErr);
                         }
                     }
                 });
@@ -922,7 +847,8 @@ public final class DownloadHook {
     private static String buildSafeAudioFileName(Aweme aweme, Mp4Option opt) {
         String raw = opt != null ? opt.audioLabel : null;
         if (raw != null) {
-            if (raw.startsWith("MP3 · ")) raw = raw.substring(6);
+            if (raw.startsWith("Звук · ")) raw = raw.substring(7);
+            else if (raw.startsWith("MP3 · ")) raw = raw.substring(6);
             else if (raw.startsWith("M4A · ")) raw = raw.substring(6);
         }
         if (raw == null || raw.isEmpty()) {
@@ -1250,11 +1176,11 @@ public final class DownloadHook {
                 label = author.trim();
             }
             String subtitle = label != null
-                    ? ((hasDeliverableUrls(playUrl) ? "MP3 · " : "M4A · ") + label)
-                    : (hasDeliverableUrls(playUrl) ? "MP3 · оригинальный звук" : "M4A · извлечь аудио из видео");
+                    ? ("Звук · " + label)
+                    : (hasDeliverableUrls(playUrl) ? "Оригинальный звук" : "Извлечь звук из видео");
             return new Mp4Option(
                     playUrl, 0, 0, 0, 0L, 0L,
-                    hasDeliverableUrls(playUrl) ? "MP3" : "M4A",
+                    "audio",
                     "audio", false, true, subtitle, "audio"
             );
         } catch (Throwable ignored) {

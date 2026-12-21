@@ -43,18 +43,25 @@ export interface GeminiParsedResult {
 
 export interface HandlerDeps {
   query: <T = Record<string, unknown>>(sql: string, params?: unknown[]) => Promise<QueryResult<T>>;
-  uploadClip?: (key: string, bytes: Uint8Array, contentType: string) => Promise<void>;
   analyzeWithAi?: (input: GeminiCallInput) => Promise<GeminiParsedResult>;
   nowMs?: () => number;
+  chapterPrefixThreshold?: number;
   env: {
     AI_API_KEY?: string;
     AI_MODEL?: string;
     ADMIN_SECRET?: string;
+    RELAY_SHARED_SECRET?: string;
   };
 }
 
 // 2027-01-01T00:00:00+03:00 (2026-12-31T21:00:00.000Z)
 export const EARLY_USER_PROMO_DEADLINE_MS = Date.UTC(2026, 11, 31, 21, 0, 0);
+export const DEFAULT_CHAPTER_PREFIX_THRESHOLD = 2000;
+
+const HOUR_MS = 3_600_000;
+const DAY_MS = 86_400_000;
+const ADMIN_FAIL_WINDOW_MS = 15 * 60_000;
+const ADMIN_LOCK_MS = 15 * 60_000;
 
 const VALID_PREFIX_RE = /^[0-9a-f]{4,5}$/;
 const VALID_UID_RE = /^[0-9]{4,32}$/;
@@ -227,7 +234,172 @@ async function fetchPrefsSafely(
   }
 }
 
-function authorizeAdmin(request: Request, deps: HandlerDeps): Response | null {
+function extractClientIpHash(request: Request): string {
+  const fromRelay = (request.headers.get("x-driggy-client-ip") || "").trim();
+  const forwarded = (request.headers.get("x-forwarded-for") || "").split(",")[0].trim();
+  const realIp = (request.headers.get("x-real-ip") || "").trim();
+  const raw = fromRelay || forwarded || realIp || "unknown";
+  return sha256Hex(`rate_ip:${raw}`).slice(0, 32);
+}
+
+function isMissingRateLimitTableError(err: unknown): boolean {
+  const code = err && typeof err === "object" && "code" in err ? String((err as { code?: unknown }).code) : "";
+  const msg = err instanceof Error ? err.message : String(err);
+  return code === "42P01" || /relation .*api_rate_limits.* does not exist/i.test(msg);
+}
+
+function rateLimitExceededResponse(retryAfterSec: number, message: string): Response {
+  const safeRetry = Math.max(1, Math.round(retryAfterSec || 60));
+  return jsonResponse({ error: message, retry_after_sec: safeRetry }, 429, {
+    "Retry-After": String(safeRetry),
+    "Cache-Control": "no-store",
+  });
+}
+
+async function consumeRateLimit(
+  deps: HandlerDeps,
+  bucketKey: string,
+  windowMs: number,
+  maxHits: number,
+  blockMs = 0,
+): Promise<{ allowed: boolean; hitCount: number; retryAfterSec: number }> {
+  const nowMs = deps.nowMs ? deps.nowMs() : Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  try {
+    const res = await deps.query<{
+      hit_count: number;
+      window_start_ms: number;
+      blocked_until_ms: number;
+    }>(
+      `INSERT INTO api_rate_limits (bucket_key, window_start, hit_count, blocked_until)
+       VALUES (
+         $1,
+         $2::timestamptz,
+         1,
+         CASE WHEN $4 <= 0 AND $5 > 0 THEN $2::timestamptz + ($5::bigint * interval '1 millisecond') ELSE NULL END
+       )
+       ON CONFLICT (bucket_key) DO UPDATE SET
+         window_start = CASE
+           WHEN api_rate_limits.blocked_until IS NOT NULL AND api_rate_limits.blocked_until > $2::timestamptz
+             THEN api_rate_limits.window_start
+           WHEN api_rate_limits.blocked_until IS NOT NULL AND api_rate_limits.blocked_until <= $2::timestamptz
+             THEN $2::timestamptz
+           WHEN api_rate_limits.window_start + ($3::bigint * interval '1 millisecond') <= $2::timestamptz
+             THEN $2::timestamptz
+           ELSE api_rate_limits.window_start
+         END,
+         hit_count = CASE
+           WHEN api_rate_limits.blocked_until IS NOT NULL AND api_rate_limits.blocked_until > $2::timestamptz
+             THEN api_rate_limits.hit_count + 1
+           WHEN api_rate_limits.blocked_until IS NOT NULL AND api_rate_limits.blocked_until <= $2::timestamptz
+             THEN 1
+           WHEN api_rate_limits.window_start + ($3::bigint * interval '1 millisecond') <= $2::timestamptz
+             THEN 1
+           ELSE api_rate_limits.hit_count + 1
+         END,
+         blocked_until = CASE
+           WHEN api_rate_limits.blocked_until IS NOT NULL AND api_rate_limits.blocked_until > $2::timestamptz
+             THEN api_rate_limits.blocked_until
+           WHEN (
+             CASE
+               WHEN api_rate_limits.window_start + ($3::bigint * interval '1 millisecond') <= $2::timestamptz THEN 1
+               ELSE api_rate_limits.hit_count + 1
+             END
+           ) > $4 AND $5 > 0
+             THEN $2::timestamptz + ($5::bigint * interval '1 millisecond')
+           ELSE NULL
+         END
+       RETURNING
+         hit_count,
+         FLOOR(EXTRACT(EPOCH FROM window_start) * 1000)::bigint AS window_start_ms,
+         CASE WHEN blocked_until IS NULL THEN 0 ELSE FLOOR(EXTRACT(EPOCH FROM blocked_until) * 1000)::bigint END AS blocked_until_ms`,
+      [bucketKey, nowIso, windowMs, maxHits, blockMs],
+    );
+    if (!res.rows || res.rows.length === 0) {
+      return { allowed: true, hitCount: 1, retryAfterSec: 0 };
+    }
+    const row = res.rows[0];
+    const hitCount = Number(row.hit_count ?? 1);
+    const windowStartMs = Number(row.window_start_ms ?? nowMs);
+    const blockedUntilMs = Number(row.blocked_until_ms ?? 0);
+    if (blockedUntilMs > nowMs) {
+      return {
+        allowed: false,
+        hitCount,
+        retryAfterSec: Math.max(1, Math.ceil((blockedUntilMs - nowMs) / 1000)),
+      };
+    }
+    if (hitCount > maxHits) {
+      return {
+        allowed: false,
+        hitCount,
+        retryAfterSec: Math.max(1, Math.ceil((windowStartMs + windowMs - nowMs) / 1000)),
+      };
+    }
+    return { allowed: true, hitCount, retryAfterSec: 0 };
+  } catch (err) {
+    if (isMissingRateLimitTableError(err)) {
+      return { allowed: true, hitCount: 1, retryAfterSec: 0 };
+    }
+    throw err;
+  }
+}
+
+async function checkBlockedBucket(deps: HandlerDeps, bucketKey: string): Promise<number> {
+  const nowMs = deps.nowMs ? deps.nowMs() : Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  try {
+    const res = await deps.query<{ blocked_until_ms: number }>(
+      `SELECT FLOOR(EXTRACT(EPOCH FROM blocked_until) * 1000)::bigint AS blocked_until_ms
+       FROM api_rate_limits
+       WHERE bucket_key = $1 AND blocked_until > $2::timestamptz
+       LIMIT 1`,
+      [bucketKey, nowIso],
+    );
+    if (!res.rows || res.rows.length === 0) return 0;
+    const until = Number(res.rows[0].blocked_until_ms ?? 0);
+    return until > nowMs ? Math.max(1, Math.ceil((until - nowMs) / 1000)) : 0;
+  } catch (err) {
+    if (isMissingRateLimitTableError(err)) return 0;
+    throw err;
+  }
+}
+
+async function enforceRateLimits(
+  request: Request,
+  deps: HandlerDeps,
+  checks: Array<{ scope: string; windowMs: number; maxHits: number; message: string }>,
+): Promise<Response | null> {
+  const ipHash = extractClientIpHash(request);
+  for (const check of checks) {
+    const res = await consumeRateLimit(deps, `${check.scope}:${ipHash}`, check.windowMs, check.maxHits, 0);
+    if (!res.allowed) {
+      return rateLimitExceededResponse(res.retryAfterSec, check.message);
+    }
+  }
+  return null;
+}
+
+async function authorizeAdmin(request: Request, deps: HandlerDeps): Promise<Response | null> {
+  const ipHash = extractClientIpHash(request);
+  const ipKey = `admin_fail_ip:${ipHash}`;
+  const globalKey = "admin_fail_global";
+
+  const ipBlocked = await checkBlockedBucket(deps, ipKey);
+  if (ipBlocked > 0) {
+    return rateLimitExceededResponse(
+      ipBlocked,
+      "Слишком много неверных попыток входа администратора. Попробуйте через 15 минут.",
+    );
+  }
+  const globalBlocked = await checkBlockedBucket(deps, globalKey);
+  if (globalBlocked > 0) {
+    return rateLimitExceededResponse(
+      globalBlocked,
+      "Вход администратора временно ограничен из-за частых неверных попыток. Попробуйте позже.",
+    );
+  }
+
   const expected = typeof deps.env?.ADMIN_SECRET === "string" ? deps.env.ADMIN_SECRET.trim() : "";
   if (expected.length < 6) {
     return jsonResponse(
@@ -239,7 +411,20 @@ function authorizeAdmin(request: Request, deps: HandlerDeps): Response | null {
   const match = header.match(/^Bearer\s+(.+)$/i);
   const presented = match ? match[1].trim() : "";
   if (!presented || !constantTimeEqual(presented, expected)) {
+    const ipFail = await consumeRateLimit(deps, ipKey, ADMIN_FAIL_WINDOW_MS, 4, ADMIN_LOCK_MS);
+    const globalFail = await consumeRateLimit(deps, globalKey, HOUR_MS, 19, ADMIN_LOCK_MS);
+    if (!ipFail.allowed || !globalFail.allowed) {
+      return rateLimitExceededResponse(
+        Math.max(ipFail.retryAfterSec, globalFail.retryAfterSec),
+        "Слишком много неверных попыток входа администратора. Доступ заблокирован на 15 минут.",
+      );
+    }
     return jsonResponse({ error: "Неверный пароль администратора." }, 401);
+  }
+  try {
+    await deps.query("DELETE FROM api_rate_limits WHERE bucket_key = $1", [ipKey]);
+  } catch {
+    // Best-effort cleanup
   }
   return null;
 }
@@ -339,7 +524,7 @@ async function handlePublicPrefix(request: Request, url: URL, deps: HandlerDeps)
 }
 
 async function handleAdminBadgeMutation(request: Request, deps: HandlerDeps, grant: boolean): Promise<Response> {
-  const authError = authorizeAdmin(request, deps);
+  const authError = await authorizeAdmin(request, deps);
   if (authError) return authError;
 
   let body: Record<string, unknown>;
@@ -375,6 +560,11 @@ async function handleAdminBadgeMutation(request: Request, deps: HandlerDeps, gra
 }
 
 async function handleClaimEarlyUser(request: Request, deps: HandlerDeps): Promise<Response> {
+  const rlErr = await enforceRateLimits(request, deps, [
+    { scope: "badge_write_h", windowMs: HOUR_MS, maxHits: 60, message: "Слишком много запросов значка. Попробуйте позже." },
+  ]);
+  if (rlErr) return rlErr;
+
   let body: Record<string, unknown>;
   try {
     body = (await request.json()) as Record<string, unknown>;
@@ -472,6 +662,11 @@ async function handleGetBadgePrefs(url: URL, deps: HandlerDeps): Promise<Respons
 }
 
 async function handlePostBadgePrefs(request: Request, deps: HandlerDeps): Promise<Response> {
+  const rlErr = await enforceRateLimits(request, deps, [
+    { scope: "badge_write_h", windowMs: HOUR_MS, maxHits: 60, message: "Слишком много сохранений настроек. Попробуйте позже." },
+  ]);
+  if (rlErr) return rlErr;
+
   let body: Record<string, unknown>;
   try {
     body = (await request.json()) as Record<string, unknown>;
@@ -534,8 +729,57 @@ async function handlePostBadgePrefs(request: Request, deps: HandlerDeps): Promis
   );
 }
 
+async function handleDeleteUserData(request: Request, deps: HandlerDeps): Promise<Response> {
+  const rlErr = await enforceRateLimits(request, deps, [
+    { scope: "badge_write_h", windowMs: HOUR_MS, maxHits: 60, message: "Слишком много запросов удаления данных. Попробуйте позже." },
+  ]);
+  if (rlErr) return rlErr;
+
+  let body: Record<string, unknown>;
+  try {
+    body = (await request.json()) as Record<string, unknown>;
+  } catch {
+    return jsonResponse({ error: "Ожидался корректный JSON-объект." }, 400);
+  }
+
+  const uid = typeof body?.uid === "string" ? body.uid.trim() : "";
+  if (!VALID_UID_RE.test(uid)) {
+    return jsonResponse({ error: "Поле uid должно содержать от 4 до 32 цифр." }, 400);
+  }
+
+  let deletedPrefs = 0;
+  try {
+    const prefsRes = await deps.query("DELETE FROM user_badge_prefs WHERE uid = $1 RETURNING uid", [uid]);
+    deletedPrefs = prefsRes.rows?.length ?? 0;
+  } catch (err) {
+    if (!isMissingBadgePrefsTableError(err)) throw err;
+  }
+
+  const earlyRes = await deps.query(
+    "DELETE FROM user_badges WHERE uid = $1 AND badge_id = 'early_user' RETURNING badge_id",
+    [uid],
+  );
+  const deletedEarlyUser = earlyRes.rows?.length ?? 0;
+
+  try {
+    await deps.query("UPDATE video_chapters SET updated_by_sha256 = '' WHERE updated_by_sha256 = $1", [sha256Hex(uid)]);
+  } catch {
+    // Best-effort cleanup if optional column/table absent
+  }
+
+  return jsonResponse(
+    {
+      ok: true,
+      deleted_prefs: deletedPrefs,
+      deleted_early_user: deletedEarlyUser,
+    },
+    200,
+    { "Cache-Control": "no-store" },
+  );
+}
+
 async function handleAdminUserBadges(request: Request, url: URL, deps: HandlerDeps): Promise<Response> {
-  const authError = authorizeAdmin(request, deps);
+  const authError = await authorizeAdmin(request, deps);
   if (authError) return authError;
 
   const uid = (url.searchParams.get("uid") || "").trim();
@@ -565,7 +809,7 @@ async function handleAdminUserBadges(request: Request, url: URL, deps: HandlerDe
 }
 
 async function handleAdminOwnersList(request: Request, deps: HandlerDeps): Promise<Response> {
-  const authError = authorizeAdmin(request, deps);
+  const authError = await authorizeAdmin(request, deps);
   if (authError) return authError;
 
   const res = await deps.query<{ uid: string; badge_id: string; granted_at: string }>(
@@ -725,6 +969,12 @@ function parseGeminiJson(rawText: string): Record<string, unknown> {
 }
 
 async function handleReportAd(request: Request, deps: HandlerDeps): Promise<Response> {
+  const rlErr = await enforceRateLimits(request, deps, [
+    { scope: "ads_h", windowMs: HOUR_MS, maxHits: 30, message: "Превышен часовой лимит отправки отчётов о рекламе (30 в час)." },
+    { scope: "ads_d", windowMs: DAY_MS, maxHits: 100, message: "Превышен суточный лимит отправки отчётов о рекламе (100 в сутки)." },
+  ]);
+  if (rlErr) return rlErr;
+
   let body: Record<string, unknown>;
   try {
     body = (await request.json()) as Record<string, unknown>;
@@ -733,7 +983,6 @@ async function handleReportAd(request: Request, deps: HandlerDeps): Promise<Resp
   }
 
   const awemeId = typeof body.aweme_id === "string" ? body.aweme_id.trim() : "";
-  const authorUid = typeof body.author_uid === "string" ? body.author_uid.trim().slice(0, 40) : "";
   const startMs = Math.round(Number(body.start_ms ?? 0));
   const endMs = Math.round(Number(body.end_ms ?? 0));
   const durationMs = clampFiniteInt(body.duration_ms ?? 0, 0, 0, 1_200_000);
@@ -741,38 +990,22 @@ async function handleReportAd(request: Request, deps: HandlerDeps): Promise<Resp
   const mimeType = typeof body.mime_type === "string" && body.mime_type.trim()
     ? body.mime_type.trim()
     : "video/mp4";
+  const saveToDataset = body.save_to_dataset === true;
 
   if (!VALID_AWEME_ID_RE.test(awemeId)) {
-    return jsonResponse({ error: "Некорректный aweme_id видео." }, 400);
+    return jsonResponse({ error: "Некорректный номер ролика." }, 400);
   }
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs < 0 || endMs <= startMs) {
-    return jsonResponse({ error: "Неверный интервал: end_ms должен быть больше start_ms." }, 400);
+    return jsonResponse({ error: "Неверный интервал: конец должен быть больше начала." }, 400);
   }
   if (endMs - startMs > 90_000) {
     return jsonResponse({ error: "Фрагмент не должен превышать 90 секунд." }, 400);
   }
 
-  let clipBytes = 0;
-  let clipKey = "";
-  let clipSaved = false;
-
   if (videoBase64.length > 0) {
     const buf = Buffer.from(videoBase64, "base64");
-    clipBytes = buf.byteLength;
-    if (clipBytes === 0 || clipBytes > MAX_CLIP_BYTES) {
+    if (buf.byteLength === 0 || buf.byteLength > MAX_CLIP_BYTES) {
       return jsonResponse({ error: "Размер вырезанного клипа должен быть до 16 МБ." }, 400);
-    }
-    if (deps.uploadClip) {
-      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-      const ext = mimeType.includes("png") ? "png" : mimeType.includes("jpeg") || mimeType.includes("jpg") ? "jpg" : "mp4";
-      const candidateKey = `clips/${awemeId}/${stamp}_${startMs}_${endMs}.${ext}`;
-      try {
-        await deps.uploadClip(candidateKey, buf, mimeType);
-        clipKey = candidateKey;
-        clipSaved = true;
-      } catch (err) {
-        console.error("Object storage upload warning:", err);
-      }
     }
   }
 
@@ -780,11 +1013,13 @@ async function handleReportAd(request: Request, deps: HandlerDeps): Promise<Resp
   let aiResult: GeminiParsedResult = {
     model: "",
     is_ad: null,
-    ad_type: "pending_dataset",
+    ad_type: "reported",
     brand: "",
-    summary: videoBase64.length === 0
-      ? "Сохранено в обучающий датасет сервера (видеофрагмент не передан)."
-      : "Сохранено в обучающий датасет сервера (ключ ИИ не настроен на сервере).",
+    summary: saveToDataset
+      ? (videoBase64.length === 0
+          ? "Отметка сохранена в общую базу метаданных (клип не передавался)."
+          : "Метаданные отметки сохранены (сервис распознавания временно недоступен).")
+      : "Однократная проверка завершена без сохранения фрагмента.",
     confidence: null,
     raw: {},
   };
@@ -792,8 +1027,8 @@ async function handleReportAd(request: Request, deps: HandlerDeps): Promise<Resp
 
   if (aiKey.length > 0 && videoBase64.length > 0) {
     const prompt = [
-      "Ты анализируешь вырезанный фрагмент ролика TikTok для обучения классификатора встроенной рекламы.",
-      `Выделенный пользователем интервал исходного ролика: от ${(startMs / 1000).toFixed(1)} с до ${(endMs / 1000).toFixed(1)} с.`,
+      "Ты анализируешь временный фрагмент ролика TikTok для выявления встроенной рекламы.",
+      `Выделенный интервал ролика: от ${(startMs / 1000).toFixed(1)} с до ${(endMs / 1000).toFixed(1)} с.`,
       "Определи, содержит ли фрагмент нативную интеграцию, рекламный баннер на экране, промокод, спонсорскую вставку или рекламу товара.",
       "Верни строго JSON без markdown:",
       '{"is_ad": boolean, "ad_type": "banner"|"sponsor"|"promo"|"shop"|"none", "brand": "название или пусто", "confidence": 0.0..1.0, "summary": "короткое объяснение по-русски 1-2 предложения"}',
@@ -810,41 +1045,44 @@ async function handleReportAd(request: Request, deps: HandlerDeps): Promise<Resp
       });
     } catch (err) {
       aiError = err instanceof Error ? err.message : String(err);
-      aiResult.summary = `Клип сохранён в базу датасета; ошибка вызова ИИ: ${aiError}`;
+      aiResult.summary = saveToDataset
+        ? "Метаданные отметки сохранены; сервис проверки временно недоступен."
+        : "Не удалось выполнить автоматическую проверку ролика.";
     }
   }
 
-  const inserted = await deps.query<{ id: number }>(
-    `INSERT INTO ad_samples
-      (aweme_id, author_uid, start_ms, end_ms, duration_ms, clip_key, clip_bytes,
-       ai_provider, ai_model, is_ad, ad_type, brand, summary, confidence, ai_raw)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, 'gemini', $8, $9, $10, $11, $12, $13, $14::jsonb)
-     RETURNING id`,
-    [
-      awemeId,
-      authorUid,
-      startMs,
-      endMs,
-      durationMs,
-      clipKey,
-      clipBytes,
-      aiResult.model,
-      aiResult.is_ad,
-      aiResult.ad_type,
-      aiResult.brand,
-      aiResult.summary,
-      aiResult.confidence,
-      JSON.stringify(aiResult.raw || {}),
-    ],
-  );
+  let sampleId: number | null = null;
+  if (saveToDataset) {
+    const inserted = await deps.query<{ id: number }>(
+      `INSERT INTO ad_samples
+        (aweme_id, author_uid, start_ms, end_ms, duration_ms, clip_key, clip_bytes,
+         ai_provider, ai_model, is_ad, ad_type, brand, summary, confidence, ai_raw)
+       VALUES ($1, '', $2, $3, $4, '', 0, 'gemini', $5, $6, $7, $8, $9, $10, $11::jsonb)
+       RETURNING id`,
+      [
+        awemeId,
+        startMs,
+        endMs,
+        durationMs,
+        aiResult.model,
+        aiResult.is_ad,
+        aiResult.ad_type,
+        aiResult.brand,
+        aiResult.summary,
+        aiResult.confidence,
+        JSON.stringify(aiResult.raw || {}),
+      ],
+    );
+    sampleId = inserted.rows[0]?.id ?? null;
+  }
 
-  const sampleId = inserted.rows[0]?.id ?? null;
   return jsonResponse(
     {
       ok: true,
       sample_id: sampleId,
-      clip_saved: clipSaved,
-      clip_bytes: clipBytes,
+      saved_metadata: saveToDataset,
+      clip_saved: false,
+      clip_bytes: 0,
       ai_error: aiError || undefined,
       ai: {
         is_ad: aiResult.is_ad,
@@ -856,6 +1094,7 @@ async function handleReportAd(request: Request, deps: HandlerDeps): Promise<Resp
       },
     },
     200,
+    { "Cache-Control": "no-store" },
   );
 }
 
@@ -885,6 +1124,12 @@ interface NormalizedAutoSegment {
 }
 
 async function handleAutoAnalyzeAd(request: Request, deps: HandlerDeps): Promise<Response> {
+  const rlErr = await enforceRateLimits(request, deps, [
+    { scope: "ads_h", windowMs: HOUR_MS, maxHits: 30, message: "Превышен часовой лимит проверки рекламы (30 в час)." },
+    { scope: "ads_d", windowMs: DAY_MS, maxHits: 100, message: "Превышен суточный лимит проверки рекламы (100 в сутки)." },
+  ]);
+  if (rlErr) return rlErr;
+
   let body: Record<string, unknown>;
   try {
     body = (await request.json()) as Record<string, unknown>;
@@ -896,7 +1141,7 @@ async function handleAutoAnalyzeAd(request: Request, deps: HandlerDeps): Promise
   if (!VALID_AWEME_ID_RE.test(awemeId)) {
     return jsonResponse({ error: "Некорректный aweme_id." }, 400);
   }
-  const authorUid = typeof body.author_uid === "string" ? body.author_uid.trim().slice(0, 40) : "";
+  const saveToDataset = body.save_to_dataset === true;
   const durationMs = clampFiniteInt(body.duration_ms ?? 0, 15_000, 1000, 900_000);
   const caption = typeof body.caption === "string" ? body.caption.trim().slice(0, 400) : "";
   const rawFrames = Array.isArray(body.frames) ? body.frames : [];
@@ -1016,37 +1261,37 @@ async function handleAutoAnalyzeAd(request: Request, deps: HandlerDeps): Promise
     });
   }
 
-  if (segments.length > 0) {
-    for (const seg of segments.slice(0, 4)) {
+  if (saveToDataset) {
+    if (segments.length > 0) {
+      for (const seg of segments.slice(0, 4)) {
+        await deps.query(
+          `INSERT INTO ad_samples
+            (aweme_id, author_uid, start_ms, end_ms, duration_ms, clip_key, clip_bytes,
+             ai_provider, ai_model, is_ad, ad_type, brand, summary, confidence, ai_raw)
+           VALUES ($1, '', $2, $3, $4, 'auto_meta', 0, 'gemini', $5, TRUE, $6, $7, $8, $9, $10::jsonb)`,
+          [
+            awemeId,
+            seg.start_ms,
+            seg.end_ms,
+            durationMs,
+            aiModel,
+            seg.ad_type,
+            seg.brand,
+            seg.summary,
+            seg.confidence,
+            JSON.stringify(seg),
+          ],
+        );
+      }
+    } else {
       await deps.query(
         `INSERT INTO ad_samples
           (aweme_id, author_uid, start_ms, end_ms, duration_ms, clip_key, clip_bytes,
            ai_provider, ai_model, is_ad, ad_type, brand, summary, confidence, ai_raw)
-         VALUES ($1, $2, $3, $4, $5, 'auto_frames', $6, 'gemini', $7, TRUE, $8, $9, $10, $11, $12::jsonb)`,
-        [
-          awemeId,
-          authorUid,
-          seg.start_ms,
-          seg.end_ms,
-          durationMs,
-          frameBytesTotal,
-          aiModel,
-          seg.ad_type,
-          seg.brand,
-          seg.summary,
-          seg.confidence,
-          JSON.stringify(seg),
-        ],
+         VALUES ($1, '', 0, $2, $3, 'auto_meta', 0, 'gemini', $4, FALSE, 'auto_clean', '', 'Реклама не найдена', 0.9, '{}'::jsonb)`,
+        [awemeId, Math.min(1000, durationMs), durationMs, aiModel],
       );
     }
-  } else {
-    await deps.query(
-      `INSERT INTO ad_samples
-        (aweme_id, author_uid, start_ms, end_ms, duration_ms, clip_key, clip_bytes,
-         ai_provider, ai_model, is_ad, ad_type, brand, summary, confidence, ai_raw)
-       VALUES ($1, $2, 0, $3, $4, 'auto_frames', $5, 'gemini', $6, FALSE, 'auto_clean', '', 'Реклама не найдена', 0.9, '{}'::jsonb)`,
-      [awemeId, authorUid, Math.min(1000, durationMs), durationMs, frameBytesTotal, aiModel],
-    );
   }
 
   return jsonResponse({ ok: true, cached: false, aweme_id: awemeId, model: aiModel, segments });
@@ -1080,6 +1325,105 @@ function normalizeChapters(rawList: unknown, durationMs: number): NormalizedChap
   }
   cleaned.sort((a, b) => a.start_ms - b.start_ms || a.end_ms - b.end_ms);
   return cleaned;
+}
+
+async function handleGetVideoChaptersCatalog(request: Request, deps: HandlerDeps): Promise<Response> {
+  const res = await deps.query<{ aweme_id: string }>(
+    `SELECT aweme_id
+     FROM video_chapters
+     WHERE jsonb_array_length(chapters) > 0
+     ORDER BY aweme_id ASC`,
+  );
+  const hashSet = new Set<string>();
+  for (const row of res.rows || []) {
+    const id = String(row.aweme_id ?? "").trim();
+    if (id) hashSet.add(sha256Hex(id));
+  }
+  const allHashes = Array.from(hashSet).sort();
+  const threshold = Math.max(1, Math.round(deps.chapterPrefixThreshold ?? DEFAULT_CHAPTER_PREFIX_THRESHOLD));
+  const usePrefix = allHashes.length > threshold;
+  const version = sha256Hex(JSON.stringify({ total: allHashes.length, hashes: allHashes })).slice(0, 24);
+  const etag = `"${version}"`;
+
+  const ifNoneMatch = request.headers.get("If-None-Match");
+  if (ifNoneMatch && ifNoneMatch.replace(/^W\//, "").trim() === etag) {
+    return new Response(null, {
+      status: 304,
+      headers: {
+        ETag: etag,
+        "Cache-Control": "public, max-age=1800",
+      },
+    });
+  }
+
+  return jsonResponse(
+    {
+      ok: true,
+      hash_scheme: "sha256-aweme-v1",
+      mode: usePrefix ? "prefix" : "full",
+      prefix_len: usePrefix ? 4 : 0,
+      total: allHashes.length,
+      version,
+      hashes: usePrefix ? [] : allHashes,
+    },
+    200,
+    {
+      ETag: etag,
+      "Cache-Control": "public, max-age=1800",
+    },
+  );
+}
+
+async function handleGetVideoChaptersPrefix(request: Request, url: URL, deps: HandlerDeps): Promise<Response> {
+  const prefix = (url.searchParams.get("p") || "").trim().toLowerCase();
+  if (!VALID_PREFIX_RE.test(prefix)) {
+    return jsonResponse({ error: "Параметр p должен содержать 4 или 5 символов префикса SHA-256." }, 400);
+  }
+
+  const res = await deps.query<{ aweme_id?: string; aweme_sha256?: string }>(
+    `SELECT aweme_id
+     FROM video_chapters
+     WHERE jsonb_array_length(chapters) > 0
+       AND encode(sha256(convert_to(aweme_id, 'UTF8')), 'hex') LIKE ($1 || '%')
+     ORDER BY aweme_id ASC`,
+    [prefix],
+  );
+  const hashSet = new Set<string>();
+  for (const row of res.rows || []) {
+    const pre = String(row.aweme_sha256 ?? "").trim().toLowerCase();
+    const id = String(row.aweme_id ?? "").trim();
+    const h = pre || (id ? sha256Hex(id) : "");
+    if (h && h.startsWith(prefix)) hashSet.add(h);
+  }
+  const hashes = Array.from(hashSet).sort();
+  const version = sha256Hex(JSON.stringify({ prefix, hashes })).slice(0, 24);
+  const etag = `"${version}"`;
+
+  const ifNoneMatch = request.headers.get("If-None-Match");
+  if (ifNoneMatch && ifNoneMatch.replace(/^W\//, "").trim() === etag) {
+    return new Response(null, {
+      status: 304,
+      headers: {
+        ETag: etag,
+        "Cache-Control": "public, max-age=1800",
+      },
+    });
+  }
+
+  return jsonResponse(
+    {
+      ok: true,
+      hash_scheme: "sha256-aweme-v1",
+      prefix,
+      version,
+      hashes,
+    },
+    200,
+    {
+      ETag: etag,
+      "Cache-Control": "public, max-age=1800",
+    },
+  );
 }
 
 async function handleGetVideoChapters(url: URL, deps: HandlerDeps): Promise<Response> {
@@ -1134,6 +1478,11 @@ async function handleGetVideoChapters(url: URL, deps: HandlerDeps): Promise<Resp
 }
 
 async function handlePostVideoChapters(request: Request, deps: HandlerDeps): Promise<Response> {
+  const rlErr = await enforceRateLimits(request, deps, [
+    { scope: "chapters_h", windowMs: HOUR_MS, maxHits: 15, message: "Превышен лимит создания и правки частей видео (15 в час)." },
+  ]);
+  if (rlErr) return rlErr;
+
   let body: Record<string, unknown>;
   try {
     body = (await request.json()) as Record<string, unknown>;
@@ -1278,6 +1627,12 @@ async function handlePostVideoChapters(request: Request, deps: HandlerDeps): Pro
 }
 
 async function handleVoiceTranscribe(request: Request, deps: HandlerDeps): Promise<Response> {
+  const rlErr = await enforceRateLimits(request, deps, [
+    { scope: "voice_h", windowMs: HOUR_MS, maxHits: 20, message: "Превышен часовой лимит голосового поиска (20 в час)." },
+    { scope: "voice_d", windowMs: DAY_MS, maxHits: 60, message: "Превышен суточный лимит голосового поиска (60 в сутки)." },
+  ]);
+  if (rlErr) return rlErr;
+
   let body: Record<string, unknown>;
   try {
     body = (await request.json()) as Record<string, unknown>;
@@ -1347,6 +1702,17 @@ async function handleVoiceTranscribe(request: Request, deps: HandlerDeps): Promi
 }
 
 export async function handleRequest(request: Request, deps: HandlerDeps): Promise<Response> {
+  const expectedRelay = typeof deps.env?.RELAY_SHARED_SECRET === "string" ? deps.env.RELAY_SHARED_SECRET.trim() : "";
+  if (expectedRelay.length > 0) {
+    const presentedRelay = (request.headers.get("x-driggy-relay-secret") || "").trim();
+    if (!presentedRelay || !constantTimeEqual(presentedRelay, expectedRelay)) {
+      return jsonResponse(
+        { error: "Прямой доступ отключён. Используйте адрес https://driggy-api.vercel.app." },
+        403,
+      );
+    }
+  }
+
   const url = new URL(request.url);
   const path = url.pathname.replace(/\/+$/, "") || "/";
 
@@ -1377,6 +1743,9 @@ export async function handleRequest(request: Request, deps: HandlerDeps): Promis
   if (request.method === "POST" && path === "/v1/badges/prefs") {
     return handlePostBadgePrefs(request, deps);
   }
+  if (request.method === "POST" && path === "/v1/badges/data/delete") {
+    return handleDeleteUserData(request, deps);
+  }
   if (request.method === "GET" && path === "/v1/admin/badges/user") {
     return handleAdminUserBadges(request, url, deps);
   }
@@ -1397,6 +1766,12 @@ export async function handleRequest(request: Request, deps: HandlerDeps): Promis
   }
   if (request.method === "GET" && path === "/v1/ads/segments") {
     return handleGetAdSegments(url, deps);
+  }
+  if (request.method === "GET" && path === "/v1/videos/chapters/catalog") {
+    return handleGetVideoChaptersCatalog(request, deps);
+  }
+  if (request.method === "GET" && path === "/v1/videos/chapters/prefix") {
+    return handleGetVideoChaptersPrefix(request, url, deps);
   }
   if (request.method === "GET" && path === "/v1/videos/chapters") {
     return handleGetVideoChapters(url, deps);

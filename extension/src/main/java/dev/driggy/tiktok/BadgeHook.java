@@ -833,6 +833,19 @@ public final class BadgeHook {
         return null;
     }
 
+    // Проверка перед отложенной отправкой. Не запускает синхронизацию и не берёт UID из кэша.
+    static boolean isActiveAccount(String uid) {
+        if (uid == null || uid.isEmpty()) return false;
+        try {
+            Object service = resolveUserService();
+            if (service == null) return false;
+            Object current = service.getClass().getMethod("getCurUserId").invoke(service);
+            return current != null && uid.equals(current.toString().trim());
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     public static SeenProfile readCurrentAccount() {
         try {
             Object userSvc = resolveUserService();
@@ -859,7 +872,7 @@ public final class BadgeHook {
             DriggyConfig.rememberSelfUid(uid);
             applyServerPrefsFromState(state);
             Context appCtx = AppContext.get();
-            if (appCtx != null) {
+            if (appCtx != null && DriggyConfig.consentBadgeSelfSync()) {
                 BadgeSyncClient.syncSelfBadgePrefsOnLoginAsync(appCtx, uid, null);
                 if (DriggyConfig.isEarlyUserPromoActive() && !DriggyConfig.isEarlyUserSyncedForUid(uid)) {
                     BadgeSyncClient.claimEarlyUserIfDueAsync(appCtx, uid, null);
@@ -939,7 +952,7 @@ public final class BadgeHook {
         if (callback == null) return;
         final String token = normalizeLookupToken(rawQuery);
         if (token.isEmpty()) {
-            callback.onResult(false, null, "Введите числовой UID или @юзернейм");
+            callback.onResult(false, null, "Введите номер аккаунта или @имя");
             return;
         }
         PROFILE_LOOKUP_EXECUTOR.execute(new Runnable() {
@@ -960,14 +973,14 @@ public final class BadgeHook {
                     recordProfile(resolved.uid, resolved.handle, resolved.nickname);
                     String label = !resolved.handle.isEmpty()
                             ? ("@" + resolved.handle + (!resolved.nickname.isEmpty() ? (" · " + resolved.nickname) : ""))
-                            : (!resolved.nickname.isEmpty() ? resolved.nickname : ("UID " + resolved.uid));
+                            : (!resolved.nickname.isEmpty() ? resolved.nickname : ("Номер " + resolved.uid));
                     callback.onResult(true, resolved, "Найден: " + label);
                 } else {
                     callback.onResult(
                             false,
                             null,
                             isUid
-                                    ? ("Профиль UID " + token + " не найден в TikTok")
+                                    ? ("Профиль с номером " + token + " не найден в TikTok")
                                     : ("Пользователь @" + token + " не найден")
                     );
                 }
@@ -1804,7 +1817,7 @@ public final class BadgeHook {
 
         @Override
         public void onClick(View widget) {
-            DriggyMd3.showBadgeDetailsDialog(widget.getContext(), badge);
+            DriggyUiTheme.showBadgeDetailsDialog(widget.getContext(), badge);
         }
     }
 
@@ -1948,11 +1961,11 @@ public final class BadgeHook {
         c.drawRoundRect(pad, pad, s - pad, s - pad, corner, corner, bg);
 
         Paint glyphPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        DriggyMd3.GlyphKind kind = DriggyMd3.GlyphKind.SHIELD;
-        if ("developer".equals(iconName)) kind = DriggyMd3.GlyphKind.CODE;
-        else if ("early_user".equals(iconName)) kind = DriggyMd3.GlyphKind.STAR;
-        else if ("tester".equals(iconName)) kind = DriggyMd3.GlyphKind.KEY;
-        DriggyMd3.drawGlyph(c, kind, s / 2f, s / 2f, s * 0.28f, 0xFFFFFFFF, glyphPaint);
+        DriggyUiTheme.IconKind kind = DriggyUiTheme.IconKind.SHIELD;
+        if ("developer".equals(iconName)) kind = DriggyUiTheme.IconKind.CODE;
+        else if ("early_user".equals(iconName)) kind = DriggyUiTheme.IconKind.STAR;
+        else if ("tester".equals(iconName)) kind = DriggyUiTheme.IconKind.KEY;
+        DriggyUiTheme.drawIconGlyph(c, kind, s / 2f, s / 2f, s * 0.28f, 0xFFFFFFFF, glyphPaint);
         return bmp;
     }
 

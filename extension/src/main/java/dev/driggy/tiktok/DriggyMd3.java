@@ -212,22 +212,38 @@ final class DriggyMd3 {
                     ? hslToRgb(hTert, s * 0.42f, 0.25f)
                     : hslToRgb(hTert, Math.min(0.60f, s * 0.65f), 0.88f);
 
+            boolean amoled = dark && expressive && DriggyConfig.amoledDark();
             int basePage = wallNeutral != 0
                     ? (0xFF000000 | wallNeutral)
-                    : (dark ? 0xFF111316 : 0xFFFBF8FD);
+                    : (dark ? 0xFF111412 : 0xFFF7FBF8);
             int baseHigh = wallNeutralHigh != 0
                     ? (0xFF000000 | wallNeutralHigh)
-                    : (dark ? 0xFF252A2E : 0xFFECEEF1);
-            int surface = expressive ? blend(basePage, cleanSeed, dark ? 0.04f : 0.025f) : (dark ? 0xFF101216 : 0xFFF7F8FA);
-            int surfaceContainerLow = expressive
-                    ? (dark ? blend(0xFF191D21, cleanSeed, 0.035f) : blend(0xFFFFFFFF, cleanSeed, 0.015f))
-                    : (dark ? 0xFF1B1E23 : 0xFFFFFFFF);
-            int surfaceContainer = expressive
-                    ? (dark ? blend(0xFF1F2428, cleanSeed, 0.05f) : blend(0xFFF1F3F6, cleanSeed, 0.04f))
-                    : (dark ? 0xFF23272E : 0xFFF0F1F4);
-            int surfaceContainerHigh = expressive
-                    ? blend(baseHigh, cleanSeed, dark ? 0.065f : 0.055f)
-                    : (dark ? 0xFF2C3139 : 0xFFE6E8EC);
+                    : (dark ? 0xFF252A27 : 0xFFEAEFEC);
+            int surface = amoled
+                    ? 0xFF000000
+                    : (expressive ? blend(basePage, cleanSeed, dark ? 0.03f : 0.025f) : (dark ? 0xFF000000 : 0xFFF5F5F5));
+            int surfaceContainerLow = amoled
+                    ? 0xFF0B0E0C
+                    : (expressive
+                    ? (dark ? blend(0xFF171B19, cleanSeed, 0.035f) : blend(0xFFFFFFFF, cleanSeed, 0.01f))
+                    : (dark ? 0xFF1E1E1E : 0xFFFFFFFF));
+            int surfaceContainer = amoled
+                    ? 0xFF131815
+                    : (expressive
+                    ? (dark ? blend(0xFF1E2320, cleanSeed, 0.045f) : blend(0xFFF0F4F1, cleanSeed, 0.035f))
+                    : (dark ? 0xFF26262B : 0xFFF0F1F4));
+            int surfaceContainerHigh = amoled
+                    ? 0xFF1C211E
+                    : (expressive
+                    ? blend(baseHigh, cleanSeed, dark ? 0.06f : 0.05f)
+                    : (dark ? 0xFF2E3036 : 0xFFE6E8EC));
+
+            primary = ensureForegroundContrast(primary, surface, 4.5f);
+            primary = ensureForegroundContrast(primary, surfaceContainerLow, 4.5f);
+            onPrimary = pickReadableForeground(primary, 0xFF0D1411, 0xFFFFFFFF);
+            if (contrastRatio(onPrimary, primary) < 4.5f) {
+                primary = ensurePrimaryContrast(primary, onPrimary, dark);
+            }
 
             if (!expressive) {
                 secondaryContainer = dark ? 0xFF272B33 : 0xFFEAECEF;
@@ -239,7 +255,7 @@ final class DriggyMd3 {
             int onSurface = ensureForegroundContrast(dark ? 0xFFE6E8EC : 0xFF191C1E, surfaceContainerLow, 7.0f);
             int onSurfaceVariant = ensureForegroundContrast(dark ? 0xFFB8C0C7 : 0xFF454B52, surfaceContainerLow, 4.5f);
             int outline = dark ? 0xFF8C939A : 0xFF72787F;
-            int outlineVariant = dark ? 0xFF3A4046 : 0xFFCACFD6;
+            int outlineVariant = amoled ? 0xFF252B27 : (dark ? 0xFF3A4046 : 0xFFCACFD6);
 
             int inverseSurface = dark ? 0xFFE3E6EA : 0xFF2E3135;
             int inverseOnSurface = ensureForegroundContrast(dark ? 0xFF191C1E : 0xFFF2F4F7, inverseSurface, 4.5f);
@@ -311,14 +327,6 @@ final class DriggyMd3 {
         return primary;
     }
 
-    enum ShapeKind {
-        SCALLOP,  // 8-лепестковая выразительная фигура M3 (cookie / flower)
-        CLOVER,   // 4-лепестковый клевер
-        GEM,      // мягкий наклонный кристалл / звезда
-        SOFT_HEX, // скруглённый шестиугольник
-        SQUIRCLE  // выразительный суперэллипс
-    }
-
     enum GlyphKind {
         NONE,
         CHECK,
@@ -352,120 +360,17 @@ final class DriggyMd3 {
         OPEN_IN_NEW,
         CODE,
         SMILE,
-        CHAPTERS
+        CHAPTERS,
+        FLAME,
+        SEARCH,
+        DELETE,
+        PRIVACY,
+        SLIDERS
     }
 
     /**
      * Строит выразительную геометрическую фигуру M3 Expressive в виде замкнутого Path.
      */
-    static Path buildExpressivePath(ShapeKind kind, float cx, float cy, float radius) {
-        Path path = new Path();
-        if (kind == ShapeKind.SQUIRCLE) {
-            float half = radius * 0.92f;
-            float rx = radius * 0.44f;
-            path.addRoundRect(cx - half, cy - half, cx + half, cy + half, rx, rx, Path.Direction.CW);
-            return path;
-        }
-        int steps = 96;
-        for (int i = 0; i <= steps; i++) {
-            double t = (Math.PI * 2.0 * i) / steps;
-            double r;
-            switch (kind) {
-                case SCALLOP:
-                    r = radius * (0.86 + 0.14 * Math.cos(8.0 * t));
-                    break;
-                case CLOVER:
-                    r = radius * (0.80 + 0.18 * Math.cos(4.0 * t));
-                    break;
-                case GEM:
-                    r = radius * (0.83 + 0.16 * Math.cos(4.0 * (t - Math.PI / 4.0)));
-                    break;
-                case SOFT_HEX:
-                    r = radius * (0.91 + 0.07 * Math.cos(6.0 * t));
-                    break;
-                default:
-                    r = radius;
-                    break;
-            }
-            float px = cx + (float) (r * Math.cos(t));
-            float py = cy + (float) (r * Math.sin(t));
-            if (i == 0) path.moveTo(px, py);
-            else path.lineTo(px, py);
-        }
-        path.close();
-        return path;
-    }
-
-    /**
-     * View с выразительной фигурой Material 3 и встроенной векторной пиктограммой.
-     */
-    static final class ShapeView extends View {
-        private ShapeKind shapeKind;
-        private GlyphKind glyphKind;
-        private int fillColor;
-        private int strokeColor;
-        private int glyphColor;
-        private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint glyphPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Path cachedPath = new Path();
-        private int lastW, lastH;
-        private ShapeKind lastKind;
-
-        ShapeView(Context context, ShapeKind shapeKind, int fillColor, int strokeColor,
-                  GlyphKind glyphKind, int glyphColor) {
-            super(context);
-            this.shapeKind = shapeKind;
-            this.fillColor = fillColor;
-            this.strokeColor = strokeColor;
-            this.glyphKind = glyphKind;
-            this.glyphColor = glyphColor;
-        }
-
-        void configure(ShapeKind shapeKind, int fillColor, int strokeColor, GlyphKind glyphKind, int glyphColor) {
-            this.shapeKind = shapeKind;
-            this.fillColor = fillColor;
-            this.strokeColor = strokeColor;
-            this.glyphKind = glyphKind;
-            this.glyphColor = glyphColor;
-            this.lastKind = null;
-            invalidate();
-        }
-
-        @Override
-        protected void onDraw(Canvas canvas) {
-            int w = getWidth();
-            int h = getHeight();
-            if (w <= 0 || h <= 0) return;
-
-            float cx = w / 2f;
-            float cy = h / 2f;
-            float radius = Math.min(w, h) * 0.48f;
-
-            if (lastW != w || lastH != h || lastKind != shapeKind) {
-                cachedPath.set(buildExpressivePath(shapeKind, cx, cy, radius));
-                lastW = w;
-                lastH = h;
-                lastKind = shapeKind;
-            }
-
-            if ((fillColor >>> 24) != 0) {
-                fillPaint.setStyle(Paint.Style.FILL);
-                fillPaint.setColor(fillColor);
-                canvas.drawPath(cachedPath, fillPaint);
-            }
-            if ((strokeColor >>> 24) != 0) {
-                strokePaint.setStyle(Paint.Style.STROKE);
-                strokePaint.setStrokeWidth(Math.max(2f, Math.min(w, h) * 0.055f));
-                strokePaint.setColor(strokeColor);
-                canvas.drawPath(cachedPath, strokePaint);
-            }
-            if (glyphKind != GlyphKind.NONE) {
-                drawGlyph(canvas, glyphKind, cx, cy, Math.min(w, h) * 0.25f, glyphColor, glyphPaint);
-            }
-        }
-    }
-
     /**
      * Аутентичный переключатель Material 3 (52x32dp, контур при OFF, 24dp thumb с галочкой при ON).
      */
@@ -521,6 +426,7 @@ final class DriggyMd3 {
             if (listener != null) {
                 listener.onCheckedChanged(this, value);
             }
+            if (this.checked != value) return;
             float target = value ? 1f : 0f;
             if (!animate) {
                 if (animator != null) animator.cancel();
@@ -544,6 +450,14 @@ final class DriggyMd3 {
 
         void setOnCheckedChangeListener(OnCheckedChangeListener l) {
             this.listener = l;
+        }
+
+        @Override
+        public void onInitializeAccessibilityNodeInfo(android.view.accessibility.AccessibilityNodeInfo info) {
+            super.onInitializeAccessibilityNodeInfo(info);
+            info.setClassName("android.widget.Switch");
+            info.setCheckable(true);
+            info.setChecked(checked);
         }
 
         @Override
@@ -972,6 +886,81 @@ final class DriggyMd3 {
                 c.drawCircle(cx + r * 0.56f, cy, r * 0.20f, dotP);
                 break;
             }
+            case FLAME: {
+                Path outer = new Path();
+                outer.moveTo(cx + r * 0.04f, cy - r * 0.84f);
+                outer.cubicTo(
+                        cx + r * 0.58f, cy - r * 0.34f,
+                        cx + r * 0.68f, cy + r * 0.16f,
+                        cx + r * 0.44f, cy + r * 0.54f
+                );
+                outer.cubicTo(
+                        cx + r * 0.24f, cy + r * 0.82f,
+                        cx - r * 0.28f, cy + r * 0.82f,
+                        cx - r * 0.48f, cy + r * 0.50f
+                );
+                outer.cubicTo(
+                        cx - r * 0.68f, cy + r * 0.16f,
+                        cx - r * 0.44f, cy - r * 0.28f,
+                        cx - r * 0.14f, cy - r * 0.42f
+                );
+                outer.cubicTo(
+                        cx - r * 0.08f, cy - r * 0.58f,
+                        cx - r * 0.04f, cy - r * 0.72f,
+                        cx + r * 0.04f, cy - r * 0.84f
+                );
+                c.drawPath(outer, p);
+
+                Path inner = new Path();
+                inner.moveTo(cx + r * 0.02f, cy + r * 0.04f);
+                inner.cubicTo(
+                        cx + r * 0.22f, cy + r * 0.22f,
+                        cx + r * 0.20f, cy + r * 0.52f,
+                        cx, cy + r * 0.56f
+                );
+                inner.cubicTo(
+                        cx - r * 0.20f, cy + r * 0.52f,
+                        cx - r * 0.20f, cy + r * 0.22f,
+                        cx + r * 0.02f, cy + r * 0.04f
+                );
+                c.drawPath(inner, p);
+                break;
+            }
+            case SEARCH: {
+                c.drawCircle(cx - r * 0.14f, cy - r * 0.14f, r * 0.56f, p);
+                c.drawLine(cx + r * 0.28f, cy + r * 0.28f, cx + r * 0.76f, cy + r * 0.76f, p);
+                break;
+            }
+            case DELETE: {
+                c.drawLine(cx - r * 0.68f, cy - r * 0.48f, cx + r * 0.68f, cy - r * 0.48f, p);
+                c.drawLine(cx - r * 0.26f, cy - r * 0.48f, cx - r * 0.20f, cy - r * 0.74f, p);
+                c.drawLine(cx - r * 0.20f, cy - r * 0.74f, cx + r * 0.20f, cy - r * 0.74f, p);
+                c.drawLine(cx + r * 0.20f, cy - r * 0.74f, cx + r * 0.26f, cy - r * 0.48f, p);
+                c.drawRoundRect(new RectF(cx - r * 0.52f, cy - r * 0.34f, cx + r * 0.52f, cy + r * 0.74f),
+                        r * 0.16f, r * 0.16f, p);
+                c.drawLine(cx - r * 0.20f, cy - r * 0.04f, cx - r * 0.20f, cy + r * 0.44f, p);
+                c.drawLine(cx + r * 0.20f, cy - r * 0.04f, cx + r * 0.20f, cy + r * 0.44f, p);
+                break;
+            }
+            case PRIVACY: {
+                // Глаз / обзор данных
+                Path eye = new Path();
+                eye.moveTo(cx - r * 0.84f, cy);
+                eye.quadTo(cx, cy - r * 0.68f, cx + r * 0.84f, cy);
+                eye.quadTo(cx, cy + r * 0.68f, cx - r * 0.84f, cy);
+                eye.close();
+                c.drawPath(eye, p);
+                c.drawCircle(cx, cy, r * 0.28f, p);
+                break;
+            }
+            case SLIDERS: {
+                c.drawLine(cx - r * 0.76f, cy - r * 0.36f, cx + r * 0.76f, cy - r * 0.36f, p);
+                c.drawLine(cx - r * 0.76f, cy + r * 0.36f, cx + r * 0.76f, cy + r * 0.36f, p);
+                p.setStyle(Paint.Style.FILL);
+                c.drawCircle(cx - r * 0.22f, cy - r * 0.36f, r * 0.22f, p);
+                c.drawCircle(cx + r * 0.26f, cy + r * 0.36f, r * 0.22f, p);
+                break;
+            }
             default:
                 break;
         }
@@ -1068,7 +1057,12 @@ final class DriggyMd3 {
                     removeExistingSnackbar(hostFrame);
                     final boolean insideDialog = hostFrame != host.findViewById(android.R.id.content);
 
-                    Palette m3 = currentPalette(host);
+                    DriggyUiTheme.Spec spec = DriggyUiTheme.resolve(host);
+                    DriggyMd3.Palette m3 = spec.palette;
+                    int barBg = spec.standard ? (spec.dark ? 0xFF25262C : 0xFF161823) : m3.inverseSurface;
+                    int barFg = spec.standard ? 0xFFF5F6FA : m3.inverseOnSurface;
+                    int barAction = spec.standard ? AccentHook.TIKTOK_PINK : m3.inversePrimary;
+
                     final LinearLayout bar = new LinearLayout(host);
                     bar.setTag(SNACKBAR_TAG_KEY);
                     bar.setOrientation(LinearLayout.HORIZONTAL);
@@ -1078,13 +1072,13 @@ final class DriggyMd3 {
                     bar.setElevation(dp(host, 8));
 
                     GradientDrawable bg = new GradientDrawable();
-                    bg.setColor(m3.inverseSurface);
-                    bg.setCornerRadius(dp(host, 12));
+                    bg.setColor(barBg);
+                    bg.setCornerRadius(dp(host, spec.standard ? 10 : 12));
                     bar.setBackground(bg);
 
                     TextView tv = new TextView(host);
                     tv.setText(message);
-                    tv.setTextColor(m3.inverseOnSurface);
+                    tv.setTextColor(barFg);
                     tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
                     bar.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -1096,7 +1090,7 @@ final class DriggyMd3 {
                                 if (action != null) action.run();
                             }
                         });
-                        act.setTextColor(m3.inversePrimary);
+                        act.setTextColor(barAction);
                         bar.addView(act);
                     }
 
@@ -1617,22 +1611,26 @@ final class DriggyMd3 {
         if (context == null || badge == null) return null;
         Activity host = findActivity(context);
         Context themeCtx = host != null ? host : context;
-        Palette m3 = currentPalette(themeCtx);
+        DriggyUiTheme.Spec spec = DriggyUiTheme.resolve(themeCtx);
 
         FrameLayout badgeContainer = new FrameLayout(themeCtx);
-        int outerSize = dp(themeCtx, 80);
+        int outerSize = dp(themeCtx, 76);
         GradientDrawable containerBg = new GradientDrawable();
-        containerBg.setColor(m3.primaryContainer);
-        containerBg.setCornerRadius(dp(themeCtx, 24));
+        containerBg.setColor(spec.secondaryContainer);
+        if (!spec.standard) {
+            containerBg.setShape(GradientDrawable.OVAL);
+        } else {
+            containerBg.setCornerRadius(dp(themeCtx, 14));
+        }
         badgeContainer.setBackground(containerBg);
         badgeContainer.setLayoutParams(new LinearLayout.LayoutParams(outerSize, outerSize));
 
-        Bitmap iconBmp = BadgeHook.loadBadgeBitmap(themeCtx, badge, dp(themeCtx, 56));
+        Bitmap iconBmp = BadgeHook.loadBadgeBitmap(themeCtx, badge, dp(themeCtx, 52));
         if (iconBmp != null) {
             ImageView img = new ImageView(themeCtx);
             img.setImageBitmap(iconBmp);
             img.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            FrameLayout.LayoutParams ivLp = new FrameLayout.LayoutParams(dp(themeCtx, 52), dp(themeCtx, 52));
+            FrameLayout.LayoutParams ivLp = new FrameLayout.LayoutParams(dp(themeCtx, 48), dp(themeCtx, 48));
             ivLp.gravity = Gravity.CENTER;
             badgeContainer.addView(img, ivLp);
         }
@@ -1644,9 +1642,9 @@ final class DriggyMd3 {
                 ? badge.button.trim()
                 : "Закрыть";
 
-        return showM3Dialog(
+        return DriggyUiTheme.showDialog(
                 themeCtx,
-                m3,
+                spec,
                 badgeContainer,
                 badge.title,
                 desc,

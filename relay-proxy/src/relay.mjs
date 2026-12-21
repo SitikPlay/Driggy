@@ -8,16 +8,32 @@ const ALLOWED_EXACT = new Set([
   "/v1/badges/prefix",
   "/v1/badges/early-user",
   "/v1/badges/prefs",
+  "/v1/badges/data/delete",
   "/v1/ads/segments",
   "/v1/ads/report",
   "/v1/ads/auto-analyze",
   "/v1/videos/chapters",
+  "/v1/videos/chapters/catalog",
+  "/v1/videos/chapters/prefix",
   "/v1/voice/transcribe",
   "/v1/admin/badges/user",
   "/v1/admin/badges/owners",
   "/v1/admin/badges/grant",
   "/v1/admin/badges/revoke",
 ]);
+
+function extractClientIp(req) {
+  const realIp = req.headers?.["x-real-ip"];
+  if (typeof realIp === "string" && realIp.trim().length > 0) {
+    return realIp.trim().slice(0, 64);
+  }
+  const forwarded = req.headers?.["x-forwarded-for"];
+  if (typeof forwarded === "string" && forwarded.trim().length > 0) {
+    return forwarded.split(",")[0].trim().slice(0, 64);
+  }
+  const remote = req.socket?.remoteAddress;
+  return typeof remote === "string" && remote.trim().length > 0 ? remote.trim().slice(0, 64) : "";
+}
 
 function resolveUpstreamBase(raw) {
   const clean = String(raw || DEFAULT_UPSTREAM).trim().replace(/\/+$/, "");
@@ -66,6 +82,14 @@ export async function forwardNodeHttp(req, res, options = {}) {
       forwardHeaders[key] = val;
     }
   }
+  const clientIp = extractClientIp(req);
+  if (clientIp) {
+    forwardHeaders["x-driggy-client-ip"] = clientIp;
+  }
+  const relaySecret = String(options.relaySecret ?? process.env.RELAY_SHARED_SECRET ?? "").trim();
+  if (relaySecret.length > 0) {
+    forwardHeaders["x-driggy-relay-secret"] = relaySecret;
+  }
 
   let body;
   if (method !== "GET" && method !== "HEAD") {
@@ -80,7 +104,7 @@ export async function forwardNodeHttp(req, res, options = {}) {
     });
 
     res.statusCode = upstreamRes.status;
-    for (const hdr of ["content-type", "etag", "cache-control", "x-content-type-options"]) {
+    for (const hdr of ["content-type", "etag", "cache-control", "x-content-type-options", "retry-after"]) {
       const val = upstreamRes.headers.get(hdr);
       if (val) res.setHeader(hdr, val);
     }

@@ -312,7 +312,7 @@ final class AdClipTrimmer {
     private static String resolveUserAgent() {
         String existing = cachedUserAgent;
         if (existing != null) return existing;
-        long verCode = 2024802040L;
+        long verCode = 2024803030L;
         try {
             Context ctx = AppContext.get();
             if (ctx != null) {

@@ -50,6 +50,62 @@ class PatchesSmokeTest {
     }
 
     @Test
+    fun `top live uses the visibility method in both toolbar implementations`() {
+        val owner = "Lcom/bytedance/tiktok/homepage/mainfragment/toolbar/LiveIconGenerator;"
+        val observer = "Lcom/bytedance/tiktok/homepage/mainfragment/toolbar/LiveIconGenerator\$show\$1;"
+        val toolbar = "Lcom/bytedance/tiktok/homepage/mainfragment/ability/IMFToolBarAbility;"
+        val service = "Lcom/ss/android/ugc/aweme/live/ILiveOuterService;"
+        val modern = """
+            invoke-interface {v0, p1}, ${service}->s3(Z)LX/06qM;
+            new-instance v0, $observer
+            invoke-direct {v0, p0}, ${observer}-><init>($owner)V
+        """.trimIndent()
+        val legacy = "invoke-interface {v0, p1}, ${toolbar}->update(Z)V"
+        for (body in listOf(legacy, modern)) {
+            val source = """
+                .class public final $owner
+                .super Ljava/lang/Object;
+
+                .method public final showIcon(Z)V
+                    .registers 3
+                    const/4 v0, 0x0
+                    $body
+                    return-void
+                .end method
+
+                .method public final unrelated(Z)V
+                    .registers 3
+                    const/4 v0, 0x0
+                    invoke-interface {v0, p1}, ${service}->s3(Z)LX/06qM;
+                    return-void
+                .end method
+            """.trimIndent()
+            val reader = """
+                .class public Lexample/Reader;
+                .super Ljava/lang/Object;
+                .method public static load(Lcom/ss/android/ugc/aweme/feed/model/FeedItemList;)V
+                    .registers 1
+                    invoke-virtual {p0}, Lcom/ss/android/ugc/aweme/feed/model/FeedItemList;->getItems()Ljava/util/List;
+                    return-void
+                .end method
+            """.trimIndent()
+            val bytes = assembleSmaliToDexBytes("Live.smali" to source, "Reader.smali" to reader)
+            val entry = DexEntry("classes.dex", bytes, Opcodes.forApi(23))
+            val outcome = FeedFilterPatch.apply(PatchExecutionContext(listOf(entry)))
+            assertEquals(PatchOutcome.Status.APPLIED, outcome.status)
+            assertEquals(2, outcome.replacements)
+            val rebuilt = DexEntry("classes.dex", entry.rebuildIfDirty(), Opcodes.forApi(23))
+            val methods = rebuilt.classes().first { it.type == owner }.methods
+            val prologue = methods.first { it.name == "showIcon" }.implementation!!.instructions.take(2)
+            val call = (prologue[0] as ReferenceInstruction).reference as MethodReference
+            assertEquals("resolveTopLiveVisible", call.name)
+            assertEquals(Opcode.MOVE_RESULT, prologue[1].opcode)
+            assertEquals(2, (prologue[1] as OneRegisterInstruction).registerA)
+            assertEquals(Opcode.CONST_4, methods.first { it.name == "unrelated" }.implementation!!.instructions.first().opcode)
+        }
+    }
+
+    @Test
     fun `spoof region and google auth patches rewrite synthetic dex cleanly`() {
         val regionUserSmali = """
             .class public final Lcom/example/RegionReader;
@@ -246,7 +302,13 @@ class PatchesSmokeTest {
         )
         for (p in patches) {
             val res = p.apply(ctx)
-            assertEquals("Patch ${p.id} should succeed: ${res.details}", PatchOutcome.Status.APPLIED, res.status)
+            if (p == FeedFilterPatch) {
+                // Этот пример содержит ленту без LiveIconGenerator.
+                assertEquals(PatchOutcome.Status.WARNING_PARTIAL, res.status)
+                assertEquals(listOf("TopLiveIconGenerator"), res.missingFingerprints)
+            } else {
+                assertEquals("Patch ${p.id} should succeed: ${res.details}", PatchOutcome.Status.APPLIED, res.status)
+            }
             assertTrue("Patch ${p.id} replacements > 0", res.replacements > 0)
         }
 
@@ -1065,6 +1127,646 @@ class PatchesSmokeTest {
             .mapNotNull { it.reference as? MethodReference }
             .map { "${it.definingClass}->${it.name}" }
         assertTrue(enabledCalls.contains("Ldev/driggy/tiktok/VoiceSearchHook;->forcedIsVoiceEnabled"))
+    }
+
+    @Test
+    fun `streaks patch resolves contracts when present and degrades gracefully when missing`() {
+        val emptyDex = assembleSmaliToDexBytes(
+            "Empty.smali" to """
+                .class public final Lcom/example/Empty;
+                .super Ljava/lang/Object;
+            """.trimIndent(),
+        )
+        val emptyCtx = PatchExecutionContext(listOf(DexEntry("classes.dex", emptyDex, Opcodes.forApi(23))))
+        val unsupported = StreaksPatch.apply(emptyCtx)
+        assertEquals(PatchOutcome.Status.WARNING_PARTIAL, unsupported.status)
+        assertEquals("false", emptyCtx.runtimeProps["streaks.supported"])
+        assertTrue((emptyCtx.runtimeProps["streaks.reason"] ?: "").isNotBlank())
+
+        val richDex = assembleSmaliToDexBytes(
+            "IStreakService.smali" to """
+                .class public interface abstract Lcom/ss/android/ugc/aweme/im/streak/api/IStreakService;
+                .super Ljava/lang/Object;
+                .field public static final LJJZZI:LX/StreakComp;
+                .method public abstract d5(Ljava/lang/String;Z)Lcom/ss/android/ugc/aweme/im/streak/api/StreakData;
+                .end method
+                .method public abstract X4(ILjava/lang/String;)LX/RangeSub;
+                .end method
+            """.trimIndent(),
+            "StreakComp.smali" to """
+                .class public final LX/StreakComp;
+                .super Ljava/lang/Object;
+                .method public final LIZ()Lcom/ss/android/ugc/aweme/im/streak/api/IStreakService;
+                    .registers 2
+                    const/4 v0, 0x0
+                    return-object v0
+                .end method
+            """.trimIndent(),
+            "StreakData.smali" to """
+                .class public final Lcom/ss/android/ugc/aweme/im/streak/api/StreakData;
+                .super Ljava/lang/Object;
+            """.trimIndent(),
+            "RangeBase.smali" to """
+                .class public LX/RangeBase;
+                .super Ljava/lang/Object;
+                .field public final LL:J
+                .field public final LLJJIJI:J
+            """.trimIndent(),
+            "RangeSub.smali" to """
+                .class public final LX/RangeSub;
+                .super LX/RangeBase;
+                .method public getStart()Ljava/lang/Comparable;
+                    .registers 3
+                    iget-wide v0, p0, LX/RangeBase;->LL:J
+                    const/4 v0, 0x0
+                    return-object v0
+                .end method
+                .method public toString()Ljava/lang/String;
+                    .registers 4
+                    iget-wide v0, p0, LX/RangeBase;->LL:J
+                    iget-wide v0, p0, LX/RangeBase;->LLJJIJI:J
+                    const-string v0, "r"
+                    return-object v0
+                .end method
+            """.trimIndent(),
+            "IMContactApi.smali" to """
+                .class public interface abstract Lcom/ss/android/ugc/aweme/im/contacts/api/IMContactApi;
+                .super Ljava/lang/Object;
+                .field public static final LIZ:LX/ContactComp;
+                .method public abstract LIZIZ()LX/UserSvc;
+                .end method
+                .method public abstract LIZLLL()LX/InteractionRepo;
+                .end method
+            """.trimIndent(),
+            "ContactComp.smali" to """
+                .class public final LX/ContactComp;
+                .super Ljava/lang/Object;
+                .method public final LIZ()Lcom/ss/android/ugc/aweme/im/contacts/api/IMContactApi;
+                    .registers 2
+                    const/4 v0, 0x0
+                    return-object v0
+                .end method
+            """.trimIndent(),
+            "UserSvc.smali" to """
+                .class public interface abstract LX/UserSvc;
+                .super Ljava/lang/Object;
+                .method public abstract LJ(Ljava/lang/String;Ljava/lang/String;)Lcom/ss/android/ugc/aweme/im/contacts/api/model/IMUser;
+                .end method
+            """.trimIndent(),
+            "IMUser.smali" to """
+                .class public Lcom/ss/android/ugc/aweme/im/contacts/api/model/IMUser;
+                .super Ljava/lang/Object;
+            """.trimIndent(),
+            "InteractionRepo.smali" to """
+                .class public interface abstract LX/InteractionRepo;
+                .super Ljava/lang/Object;
+                .method public abstract LIZJ(Ljava/lang/String;LX/TargetEnum;LX/BizEnum;)Lcom/ss/android/ugc/aweme/im/contacts/api/model/UserInteractionRecord;
+                .end method
+                .method public abstract LIZLLL(ILjava/util/List;)Ljava/util/List;
+                .end method
+            """.trimIndent(),
+            "UserInteractionRecord.smali" to """
+                .class public final Lcom/ss/android/ugc/aweme/im/contacts/api/model/UserInteractionRecord;
+                .super Ljava/lang/Object;
+                .field public final targetType:LX/TargetEnum;
+            """.trimIndent(),
+            "TargetEnum.smali" to """
+                .class public final enum LX/TargetEnum;
+                .super Ljava/lang/Enum;
+            """.trimIndent(),
+            "IIMCoreProxyService.smali" to """
+                .class public interface abstract Lcom/bytedance/ies/im/core/api/proxy/IIMCoreProxyService;
+                .super Ljava/lang/Object;
+                .field public static final LIZ:LX/ImCoreComp;
+                .method public abstract LIZ(LX/ImBizEnum;)LX/InternalSvc;
+                .end method
+                .method public abstract LIZIZ(LX/ImBizEnum;)LX/ConvProxy;
+                .end method
+                .method public abstract LIZJ(LX/ImBizEnum;)LX/MsgOpProxy;
+                .end method
+            """.trimIndent(),
+            "ImCoreComp.smali" to """
+                .class public final LX/ImCoreComp;
+                .super Ljava/lang/Object;
+                .method public final LIZ()Lcom/bytedance/ies/im/core/api/proxy/IIMCoreProxyService;
+                    .registers 2
+                    const/4 v0, 0x0
+                    return-object v0
+                .end method
+            """.trimIndent(),
+            "ImBizEnum.smali" to """
+                .class public final enum LX/ImBizEnum;
+                .super Ljava/lang/Enum;
+                .field public static final enum TIKTOK_SOCIAL_IM:LX/ImBizEnum;
+            """.trimIndent(),
+            "InternalSvc.smali" to """
+                .class public final LX/InternalSvc;
+                .super Ljava/lang/Object;
+                .field public final LIZLLL:LX/CpfDao;
+                .method public LIZ(ILjava/lang/String;)Ljava/lang/String;
+                    .registers 4
+                    const-string v0, "InternalService"
+                    const-string v0, "getConversationIdByUid toUid invalid: "
+                    return-object v0
+                .end method
+            """.trimIndent(),
+            "CpfDao.smali" to """
+                .class public interface abstract LX/CpfDao;
+                .super Ljava/lang/Object;
+                .method public abstract LJJLIIIJLJLI(Ljava/lang/String;JLjava/util/List;Ljava/lang/Integer;JLjava/lang/Integer;)Ljava/util/List;
+                .end method
+            """.trimIndent(),
+            "ConvProxy.smali" to """
+                .class public interface abstract LX/ConvProxy;
+                .super Ljava/lang/Object;
+                .method public abstract LIZ()LX/ConvListIface;
+                .end method
+            """.trimIndent(),
+            "ConvListIface.smali" to """
+                .class public interface abstract LX/ConvListIface;
+                .super Ljava/lang/Object;
+                .method public abstract LJIILL(Ljava/lang/String;)Lcom/bytedance/im/core/conversation/core/model/Conversation;
+                .end method
+            """.trimIndent(),
+            "ConvListProxyAnchor.smali" to """
+                .class public final LX/ConvListProxyAnchor;
+                .super Ljava/lang/Object;
+                .implements LX/ConvListIface;
+                .method public LJIILL(Ljava/lang/String;)Lcom/bytedance/im/core/conversation/core/model/Conversation;
+                    .registers 3
+                    const-string v0, "ConvListModelProxy"
+                    const/4 v0, 0x0
+                    return-object v0
+                .end method
+            """.trimIndent(),
+            "CMT.smali" to """
+                .class public final LX/CMT;
+                .super Ljava/lang/Object;
+                .method public LJIILL(Ljava/lang/String;)Lcom/bytedance/im/core/conversation/core/model/Conversation;
+                    .registers 3
+                    const-string v0, "ConversationListModel getConversation async"
+                    const/4 v0, 0x0
+                    return-object v0
+                .end method
+            """.trimIndent(),
+            "MsgOpProxy.smali" to """
+                .class public final LX/MsgOpProxy;
+                .super Ljava/lang/Object;
+                .method public LJIILJJIL(Ljava/lang/String;JLjava/lang/String;)Ljava/util/List;
+                    .registers 6
+                    const/4 v0, 0x0
+                    return-object v0
+                .end method
+            """.trimIndent(),
+            "Conversation.smali" to """
+                .class public Lcom/bytedance/im/core/conversation/core/model/Conversation;
+                .super Ljava/lang/Object;
+                .method public getLastShowMessage()LX/Msg;
+                    .registers 2
+                    const/4 v0, 0x0
+                    return-object v0
+                .end method
+            """.trimIndent(),
+            "Msg.smali" to """
+                .class public LX/Msg;
+                .super Ljava/lang/Object;
+            """.trimIndent(),
+            "IMStickerApi.smali" to """
+                .class public interface abstract Lcom/ss/android/ugc/aweme/im/sticker/api/IMStickerApi;
+                .super Ljava/lang/Object;
+                .field public static final LIZ:LX/StickerComp;
+                .method public abstract getImStickerStoreService()LX/StoreSvc;
+                .end method
+                .method public abstract getImStickerMessageService()LX/StickerMsgSvc;
+                .end method
+            """.trimIndent(),
+            "StickerComp.smali" to """
+                .class public final LX/StickerComp;
+                .super Ljava/lang/Object;
+                .method public final LIZIZ()Lcom/ss/android/ugc/aweme/im/sticker/api/IMStickerApi;
+                    .registers 2
+                    const/4 v0, 0x0
+                    return-object v0
+                .end method
+            """.trimIndent(),
+            "StoreSvc.smali" to """
+                .class public interface abstract LX/StoreSvc;
+                .super Ljava/lang/Object;
+                .method public abstract LJJJJ()LX/StickerRepo;
+                .end method
+            """.trimIndent(),
+            "StickerRepo.smali" to """
+                .class public interface abstract LX/StickerRepo;
+                .super Ljava/lang/Object;
+                .method public abstract getFavouriteStickersFlow()Ljava/lang/Object;
+                .end method
+            """.trimIndent(),
+            "ResBase.smali" to """
+                .class public abstract LX/ResBase;
+                .super Ljava/lang/Object;
+                .method public final LIZ()Ljava/lang/Object;
+                    .registers 2
+                    const/4 v0, 0x0
+                    return-object v0
+                .end method
+            """.trimIndent(),
+            "ResOk.smali" to """
+                .class public final LX/ResOk;
+                .super LX/ResBase;
+                .method public toString()Ljava/lang/String;
+                    .registers 2
+                    const-string v0, "Success(data="
+                    return-object v0
+                .end method
+            """.trimIndent(),
+            "StickerMsgSvc.smali" to """
+                .class public interface abstract LX/StickerMsgSvc;
+                .super Ljava/lang/Object;
+                .method public abstract LJIIIZ(Landroid/content/Context;LX/Cb;Ljava/lang/Object;LX/Enter;Lcom/ss/android/ugc/aweme/im/common/model/StickerItem;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/String;Ljava/util/Map;Ljava/util/Map;Ljava/lang/Object;Z)V
+                .end method
+                .method public abstract LJIILLIIL(Landroid/content/Context;LX/Cb;Ljava/lang/Object;LX/Enter;Lcom/ss/android/ugc/aweme/im/common/model/SetSticker;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/String;Ljava/util/Map;Ljava/util/Map;Ljava/lang/Object;Z)V
+                .end method
+            """.trimIndent(),
+            "Cb.smali" to """
+                .class public interface abstract LX/Cb;
+                .super Ljava/lang/Object;
+                .method public abstract LIZJ(Lcom/bytedance/im/core/conversation/core/model/Conversation;LX/Msg;Ljava/lang/Object;)V
+                .end method
+                .method public abstract LJ(Lcom/bytedance/im/core/conversation/core/model/Conversation;LX/Msg;)V
+                .end method
+            """.trimIndent(),
+            "Enter.smali" to """
+                .class public interface abstract LX/Enter;
+                .super Ljava/lang/Object;
+                .method public abstract getValue()Ljava/lang/String;
+                .end method
+            """.trimIndent(),
+            "CbDispatch.smali" to """
+                .class public final LX/CbDispatch;
+                .super Ljava/lang/Object;
+                .method public final onEvent(LX/Cb;Lcom/bytedance/im/core/conversation/core/model/Conversation;LX/Msg;)V
+                    .registers 5
+                    const-string v0, "fast_send_sdk_fail"
+                    const/4 v0, 0x0
+                    invoke-interface {p1, p2, p3}, LX/Cb;->LJ(Lcom/bytedance/im/core/conversation/core/model/Conversation;LX/Msg;)V
+                    invoke-interface {p1, p2, p3, v0}, LX/Cb;->LIZJ(Lcom/bytedance/im/core/conversation/core/model/Conversation;LX/Msg;Ljava/lang/Object;)V
+                    return-void
+                .end method
+            """.trimIndent(),
+        )
+        val okCtx = PatchExecutionContext(listOf(DexEntry("classes.dex", richDex, Opcodes.forApi(23))))
+        val applied = StreaksPatch.apply(okCtx)
+        assertEquals(applied.details, PatchOutcome.Status.APPLIED, applied.status)
+        assertEquals("true", okCtx.runtimeProps["streaks.supported"])
+        assertEquals("d5", okCtx.runtimeProps["streaks.service.getDataMethod"])
+        assertEquals("X4", okCtx.runtimeProps["streaks.service.dayWindowMethod"])
+        assertEquals("LL", okCtx.runtimeProps["streaks.range.startField"])
+        assertEquals("LLJJIJI", okCtx.runtimeProps["streaks.range.endField"])
+        assertEquals("LJJLIIIJLJLI", okCtx.runtimeProps["streaks.imcore.cpfQueryMethod"])
+        assertEquals("LJIILL", okCtx.runtimeProps["streaks.imcore.getConvSyncMethod"])
+        assertEquals("LJIIIZ", okCtx.runtimeProps["streaks.sticker.sendItemMethod"])
+        assertEquals("LJIILLIIL", okCtx.runtimeProps["streaks.sticker.sendSetMethod"])
+        assertEquals("LJ", okCtx.runtimeProps["streaks.sticker.cbSuccessMethod"])
+        assertEquals("LIZJ", okCtx.runtimeProps["streaks.sticker.cbFailMethod"])
+    }
+
+    @Test
+    fun `streaks patch resolves concrete StoreImpl and ignores coroutine or delegator overwrites`() {
+        val multiDex = assembleSmaliToDexBytes(
+            "IStreakService.smali" to """
+                .class public interface abstract Lcom/ss/android/ugc/aweme/im/streak/api/IStreakService;
+                .super Ljava/lang/Object;
+                .field public static final LJJZZI:LX/StreakComp;
+                .method public abstract d5(Ljava/lang/String;Z)Lcom/ss/android/ugc/aweme/im/streak/api/StreakData;
+                .end method
+                .method public abstract X4(ILjava/lang/String;)LX/RangeSub;
+                .end method
+            """.trimIndent(),
+            "StreakComp.smali" to """
+                .class public final LX/StreakComp;
+                .super Ljava/lang/Object;
+                .method public final LIZ()Lcom/ss/android/ugc/aweme/im/streak/api/IStreakService;
+                    .registers 2
+                    const/4 v0, 0x0
+                    return-object v0
+                .end method
+            """.trimIndent(),
+            "StreakData.smali" to """
+                .class public final Lcom/ss/android/ugc/aweme/im/streak/api/StreakData;
+                .super Ljava/lang/Object;
+            """.trimIndent(),
+            "RangeBase.smali" to """
+                .class public LX/RangeBase;
+                .super Ljava/lang/Object;
+                .field public final LL:J
+                .field public final LLJJIJI:J
+            """.trimIndent(),
+            "RangeSub.smali" to """
+                .class public final LX/RangeSub;
+                .super LX/RangeBase;
+                .method public getStart()Ljava/lang/Comparable;
+                    .registers 3
+                    iget-wide v0, p0, LX/RangeBase;->LL:J
+                    const/4 v0, 0x0
+                    return-object v0
+                .end method
+                .method public toString()Ljava/lang/String;
+                    .registers 4
+                    iget-wide v0, p0, LX/RangeBase;->LL:J
+                    iget-wide v0, p0, LX/RangeBase;->LLJJIJI:J
+                    const-string v0, "r"
+                    return-object v0
+                .end method
+            """.trimIndent(),
+            "IMContactApi.smali" to """
+                .class public interface abstract Lcom/ss/android/ugc/aweme/im/contacts/api/IMContactApi;
+                .super Ljava/lang/Object;
+                .field public static final LIZ:LX/ContactComp;
+                .method public abstract LIZIZ()LX/UserSvc;
+                .end method
+                .method public abstract LIZLLL()LX/InteractionRepo;
+                .end method
+            """.trimIndent(),
+            "ContactComp.smali" to """
+                .class public final LX/ContactComp;
+                .super Ljava/lang/Object;
+                .method public final LIZ()Lcom/ss/android/ugc/aweme/im/contacts/api/IMContactApi;
+                    .registers 2
+                    const/4 v0, 0x0
+                    return-object v0
+                .end method
+            """.trimIndent(),
+            "UserSvc.smali" to """
+                .class public interface abstract LX/UserSvc;
+                .super Ljava/lang/Object;
+                .method public abstract LJ(Ljava/lang/String;Ljava/lang/String;)Lcom/ss/android/ugc/aweme/im/contacts/api/model/IMUser;
+                .end method
+            """.trimIndent(),
+            "IMUser.smali" to """
+                .class public Lcom/ss/android/ugc/aweme/im/contacts/api/model/IMUser;
+                .super Ljava/lang/Object;
+            """.trimIndent(),
+            "InteractionRepo.smali" to """
+                .class public interface abstract LX/InteractionRepo;
+                .super Ljava/lang/Object;
+                .method public abstract LIZJ(Ljava/lang/String;LX/TargetEnum;LX/BizEnum;)Lcom/ss/android/ugc/aweme/im/contacts/api/model/UserInteractionRecord;
+                .end method
+                .method public abstract LIZLLL(ILjava/util/List;)Ljava/util/List;
+                .end method
+            """.trimIndent(),
+            "UserInteractionRecord.smali" to """
+                .class public final Lcom/ss/android/ugc/aweme/im/contacts/api/model/UserInteractionRecord;
+                .super Ljava/lang/Object;
+                .field public final targetType:LX/TargetEnum;
+            """.trimIndent(),
+            "TargetEnum.smali" to """
+                .class public final enum LX/TargetEnum;
+                .super Ljava/lang/Enum;
+            """.trimIndent(),
+            "IIMCoreProxyService.smali" to """
+                .class public interface abstract Lcom/bytedance/ies/im/core/api/proxy/IIMCoreProxyService;
+                .super Ljava/lang/Object;
+                .field public static final LIZ:LX/ImCoreComp;
+                .method public abstract LIZ(LX/ImBizEnum;)LX/InternalSvc;
+                .end method
+                .method public abstract LIZIZ(LX/ImBizEnum;)LX/ConvProxy;
+                .end method
+                .method public abstract LIZJ(LX/ImBizEnum;)LX/MsgOpProxy;
+                .end method
+            """.trimIndent(),
+            "ImCoreComp.smali" to """
+                .class public final LX/ImCoreComp;
+                .super Ljava/lang/Object;
+                .method public final LIZ()Lcom/bytedance/ies/im/core/api/proxy/IIMCoreProxyService;
+                    .registers 2
+                    const/4 v0, 0x0
+                    return-object v0
+                .end method
+            """.trimIndent(),
+            "ImBizEnum.smali" to """
+                .class public final enum LX/ImBizEnum;
+                .super Ljava/lang/Enum;
+                .field public static final enum TIKTOK_SOCIAL_IM:LX/ImBizEnum;
+            """.trimIndent(),
+            "InternalSvc.smali" to """
+                .class public final LX/InternalSvc;
+                .super Ljava/lang/Object;
+                .field public final LIZLLL:LX/CpfDao;
+                .method public LIZ(ILjava/lang/String;)Ljava/lang/String;
+                    .registers 4
+                    const-string v0, "getConversationIdByUid toUid invalid: "
+                    return-object v0
+                .end method
+            """.trimIndent(),
+            "CpfDao.smali" to """
+                .class public interface abstract LX/CpfDao;
+                .super Ljava/lang/Object;
+                .method public abstract LJJLIIIJLJLI(Ljava/lang/String;JLjava/util/List;Ljava/lang/Integer;JLjava/lang/Integer;)Ljava/util/List;
+                .end method
+            """.trimIndent(),
+            "ConvProxy.smali" to """
+                .class public interface abstract LX/ConvProxy;
+                .super Ljava/lang/Object;
+                .method public abstract LIZ()LX/CMQ;
+                .end method
+            """.trimIndent(),
+            "CMQ.smali" to """
+                .class public interface abstract LX/CMQ;
+                .super Ljava/lang/Object;
+                .method public abstract LJJJJI(Ljava/lang/String;)Lcom/bytedance/im/core/conversation/core/model/Conversation;
+                .end method
+            """.trimIndent(),
+            "CMTReal.smali" to """
+                .class public final LX/CMTReal;
+                .super Ljava/lang/Object;
+                .implements LX/CMQ;
+                .method public LJJJJI(Ljava/lang/String;)Lcom/bytedance/im/core/conversation/core/model/Conversation;
+                    .registers 3
+                    const-string v0, "ConversationListModel getConversationFromDBSync"
+                    const/4 v0, 0x0
+                    return-object v0
+                .end method
+            """.trimIndent(),
+            // Имитация корутины-помехи, содержащей ту же строку лога, но без getConv метода
+            "CoroutineNoise.smali" to """
+                .class public final LX/uPk;
+                .super Ljava/lang/Object;
+                .method public invokeSuspend()V
+                    .registers 2
+                    const-string v0, "ConversationListModel getConversation async"
+                    return-void
+                .end method
+            """.trimIndent(),
+            "MsgOpProxy.smali" to """
+                .class public final LX/MsgOpProxy;
+                .super Ljava/lang/Object;
+                .method public LJIILJJIL(Ljava/lang/String;JLjava/lang/String;)Ljava/util/List;
+                    .registers 6
+                    const/4 v0, 0x0
+                    return-object v0
+                .end method
+            """.trimIndent(),
+            "Conversation.smali" to """
+                .class public Lcom/bytedance/im/core/conversation/core/model/Conversation;
+                .super Ljava/lang/Object;
+                .method public getLastShowMessage()LX/Msg;
+                    .registers 2
+                    const/4 v0, 0x0
+                    return-object v0
+                .end method
+            """.trimIndent(),
+            "Msg.smali" to """
+                .class public LX/Msg;
+                .super Ljava/lang/Object;
+            """.trimIndent(),
+            "IMStickerApi.smali" to """
+                .class public interface abstract Lcom/ss/android/ugc/aweme/im/sticker/api/IMStickerApi;
+                .super Ljava/lang/Object;
+                .field public static final LIZ:LX/StickerComp;
+                .method public abstract getImStickerStoreService()LX/StoreSvcIface;
+                .end method
+                .method public abstract getImStickerMessageService()LX/StickerMsgSvc;
+                .end method
+            """.trimIndent(),
+            "StickerComp.smali" to """
+                .class public final LX/StickerComp;
+                .super Ljava/lang/Object;
+                .method public final LIZIZ()Lcom/ss/android/ugc/aweme/im/sticker/api/IMStickerApi;
+                    .registers 2
+                    const/4 v0, 0x0
+                    return-object v0
+                .end method
+            """.trimIndent(),
+            "StoreSvcIface.smali" to """
+                .class public interface abstract LX/StoreSvcIface;
+                .super Ljava/lang/Object;
+            """.trimIndent(),
+            "StoreStub.smali" to """
+                .class public final LX/StoreStub;
+                .super Ljava/lang/Object;
+                .implements LX/StoreSvcIface;
+            """.trimIndent(),
+            "StoreRealImpl.smali" to """
+                .class public final LX/StoreRealImpl;
+                .super Ljava/lang/Object;
+                .implements LX/StoreSvcIface;
+                .method public final LJJJJ()LX/StickerRepo;
+                    .registers 2
+                    const/4 v0, 0x0
+                    return-object v0
+                .end method
+            """.trimIndent(),
+            "StickerRepo.smali" to """
+                .class public interface abstract LX/StickerRepo;
+                .super Ljava/lang/Object;
+                .method public abstract getFavouriteStickersFlow()Ljava/lang/Object;
+                .end method
+            """.trimIndent(),
+            "RepoDelegator.smali" to """
+                .class public final LX/Jbs;
+                .super Ljava/lang/Object;
+                .implements LX/StickerRepo;
+                .method public getFavouriteStickersFlow()Ljava/lang/Object;
+                    .registers 2
+                    const/4 v0, 0x0
+                    return-object v0
+                .end method
+            """.trimIndent(),
+            "BasicRepoReal.smali" to """
+                .class public final LX/BasicRepoReal;
+                .super Ljava/lang/Object;
+                .implements LX/StickerRepo;
+                .field public final LJI:LX/RecentHolder;
+                .method public getFavouriteStickersFlow()Ljava/lang/Object;
+                    .registers 2
+                    const/4 v0, 0x0
+                    return-object v0
+                .end method
+                .method public getFavouriteSticker(Ljava/lang/String;Ljava/lang/Object;)Ljava/lang/Object;
+                    .registers 4
+                    const/4 v0, 0x0
+                    check-cast v0, LX/ResBase;
+                    invoke-virtual {v0}, LX/ResBase;->LIZ()Ljava/lang/Object;
+                    move-result-object v0
+                    return-object v0
+                .end method
+                .method public LJ(Lcom/ss/android/ugc/aweme/im/common/model/StickerItem;)V
+                    .registers 3
+                    iget-object v0, p0, LX/BasicRepoReal;->LJI:LX/RecentHolder;
+                    return-void
+                .end method
+            """.trimIndent(),
+            "StickerItem.smali" to """
+                .class public final Lcom/ss/android/ugc/aweme/im/common/model/StickerItem;
+                .super Ljava/lang/Object;
+            """.trimIndent(),
+            "RecentHolder.smali" to """
+                .class public final LX/RecentHolder;
+                .super Ljava/lang/Object;
+                .field public final LIZ:LX/FlowVal;
+            """.trimIndent(),
+            "FlowVal.smali" to """
+                .class public final LX/FlowVal;
+                .super Ljava/lang/Object;
+            """.trimIndent(),
+            "ResBase.smali" to """
+                .class public abstract LX/ResBase;
+                .super Ljava/lang/Object;
+                .method public abstract LIZ()Ljava/lang/Object;
+                .end method
+            """.trimIndent(),
+            "NoiseToString.smali" to """
+                .class public final LX/Zzz;
+                .super Ljava/lang/Object;
+                .method public toString()Ljava/lang/String;
+                    .registers 2
+                    const-string v0, "Success(data="
+                    return-object v0
+                .end method
+            """.trimIndent(),
+            "StickerMsgSvc.smali" to """
+                .class public interface abstract LX/StickerMsgSvc;
+                .super Ljava/lang/Object;
+                .method public abstract LJIIIZ(Landroid/content/Context;LX/Cb;Ljava/lang/Object;LX/Enter;Lcom/ss/android/ugc/aweme/im/common/model/StickerItem;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/String;Ljava/util/Map;Ljava/util/Map;Ljava/lang/Object;Z)V
+                .end method
+                .method public abstract LJIILLIIL(Landroid/content/Context;LX/Cb;Ljava/lang/Object;LX/Enter;Lcom/ss/android/ugc/aweme/im/common/model/SetSticker;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/String;Ljava/util/Map;Ljava/util/Map;Ljava/lang/Object;Z)V
+                .end method
+            """.trimIndent(),
+            "Cb.smali" to """
+                .class public interface abstract LX/Cb;
+                .super Ljava/lang/Object;
+                .method public abstract LIZJ(Lcom/bytedance/im/core/conversation/core/model/Conversation;LX/Msg;Ljava/lang/Object;)V
+                .end method
+                .method public abstract LJ(Lcom/bytedance/im/core/conversation/core/model/Conversation;LX/Msg;)V
+                .end method
+            """.trimIndent(),
+            "Enter.smali" to """
+                .class public interface abstract LX/Enter;
+                .super Ljava/lang/Object;
+                .method public abstract getValue()Ljava/lang/String;
+                .end method
+            """.trimIndent(),
+            "CbDispatch.smali" to """
+                .class public final LX/CbDispatch;
+                .super Ljava/lang/Object;
+                .method public final onEvent(LX/Cb;Lcom/bytedance/im/core/conversation/core/model/Conversation;LX/Msg;)V
+                    .registers 5
+                    const-string v0, "fast_send_sdk_fail"
+                    const/4 v0, 0x0
+                    invoke-interface {p1, p2, p3}, LX/Cb;->LJ(Lcom/bytedance/im/core/conversation/core/model/Conversation;LX/Msg;)V
+                    invoke-interface {p1, p2, p3, v0}, LX/Cb;->LIZJ(Lcom/bytedance/im/core/conversation/core/model/Conversation;LX/Msg;Ljava/lang/Object;)V
+                    return-void
+                .end method
+            """.trimIndent(),
+        )
+        val ctx = PatchExecutionContext(listOf(DexEntry("classes.dex", multiDex, Opcodes.forApi(23))))
+        val outcome = StreaksPatch.apply(ctx)
+        assertEquals(outcome.details, PatchOutcome.Status.APPLIED, outcome.status)
+        assertEquals("LJJJJI", ctx.runtimeProps["streaks.imcore.getConvSyncMethod"])
+        assertEquals("LJJJJ", ctx.runtimeProps["streaks.sticker.storeToRepoMethod"])
+        assertEquals("LJI", ctx.runtimeProps["streaks.sticker.recentHolderField"])
+        assertEquals("LIZ", ctx.runtimeProps["streaks.sticker.recentFlowField"])
+        assertEquals("LIZ", ctx.runtimeProps["streaks.sticker.resourceUnwrapMethod"])
     }
 
     private fun buildMinimalTikTokManifest(): ByteArray {

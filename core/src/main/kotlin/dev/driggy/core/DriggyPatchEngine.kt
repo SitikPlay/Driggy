@@ -17,11 +17,16 @@ import java.util.zip.ZipFile
  */
 object DriggyPatchEngine {
 
-    const val TESTED_TIKTOK_VERSION = "48.2.4"
+    const val TESTED_TIKTOK_VERSION = "48.3.3"
+    private val testedVersions = setOf(TESTED_TIKTOK_VERSION, "48.2.4")
     const val DRIGGY_INIT_PROVIDER = "dev.driggy.tiktok.DriggyInitProvider"
     const val DRIGGY_SETTINGS_ACTIVITY = "dev.driggy.tiktok.DriggySettingsActivity"
     const val DRIGGY_REGION_ACTIVITY = "dev.driggy.tiktok.DriggyRegionActivity"
     const val DRIGGY_AD_EDITOR_ACTIVITY = "dev.driggy.tiktok.DriggyAdEditorActivity"
+    const val DRIGGY_ONBOARDING_ACTIVITY = "dev.driggy.tiktok.DriggyOnboardingActivity"
+    const val DRIGGY_STREAK_JOB_SERVICE = "dev.driggy.tiktok.DriggyStreakJobService"
+    const val DRIGGY_STREAK_ALARM_RECEIVER = "dev.driggy.tiktok.DriggyStreakAlarmReceiver"
+    const val DRIGGY_STREAK_BOOT_RECEIVER = "dev.driggy.tiktok.DriggyStreakBootReceiver"
 
     enum class VersionSupport {
         OFFICIALLY_TESTED,
@@ -169,7 +174,16 @@ object DriggyPatchEngine {
         for (patch in patches) {
             activePatchLabel = "Патч: ${patch.id}"
             onProgress(ProgressUpdate("Применение: ${patch.name}...", 0.08f + (0.60f * patchIdx / patchCount)))
-            outcomes.add(patch.apply(ctx))
+            val outcome = patch.apply(ctx)
+            outcomes.add(outcome)
+            ctx.runtimeProps["patch.${patch.id}.status"] = outcome.status.name
+            ctx.runtimeProps["patch.${patch.id}.replacements"] = outcome.replacements.toString()
+            if (outcome.details.isNotBlank()) {
+                ctx.runtimeProps["patch.${patch.id}.details"] = outcome.details.replace("\n", " ")
+            }
+            if (outcome.missingFingerprints.isNotEmpty()) {
+                ctx.runtimeProps["patch.${patch.id}.missing"] = outcome.missingFingerprints.joinToString(",")
+            }
             patchIdx++
         }
 
@@ -218,6 +232,28 @@ object DriggyPatchEngine {
         axml.ensureActivity(DRIGGY_SETTINGS_ACTIVITY, "Driggy")
         axml.ensureActivity(DRIGGY_REGION_ACTIVITY, "Выбор региона")
         axml.ensureActivity(DRIGGY_AD_EDITOR_ACTIVITY, "Редактор рекламы")
+        axml.ensureActivity(DRIGGY_ONBOARDING_ACTIVITY, "Быстрая настройка Driggy")
+        axml.ensureUsesPermission("android.permission.RECEIVE_BOOT_COMPLETED")
+        axml.ensureService(
+            className = DRIGGY_STREAK_JOB_SERVICE,
+            permission = "android.permission.BIND_JOB_SERVICE",
+            exported = false,
+        )
+        axml.ensureReceiver(
+            className = DRIGGY_STREAK_ALARM_RECEIVER,
+            exported = false,
+            enabled = true,
+        )
+        axml.ensureReceiver(
+            className = DRIGGY_STREAK_BOOT_RECEIVER,
+            exported = true,
+            enabled = true,
+            intentActions = listOf(
+                "android.intent.action.BOOT_COMPLETED",
+                "android.intent.action.LOCKED_BOOT_COMPLETED",
+                "android.intent.action.MY_PACKAGE_REPLACED",
+            ),
+        )
         if (iconEntriesAdded != null) {
             val branding = axml.configureLauncherBranding(driggyIconResId = iconEntriesAdded, appName = "Driggy")
             ctx.runtimeProps["app_icon_driggy_id"] = "0x${branding.driggyIconResId.toString(16)}"
@@ -271,7 +307,7 @@ object DriggyPatchEngine {
 
     fun classifyVersion(versionName: String): VersionSupport {
         val current = versionName.trim()
-        if (current == TESTED_TIKTOK_VERSION) return VersionSupport.OFFICIALLY_TESTED
+        if (current in testedVersions) return VersionSupport.OFFICIALLY_TESTED
         val cmp = compareVersions(current, TESTED_TIKTOK_VERSION)
         return if (cmp > 0) VersionSupport.NEWER_UNTESTED else VersionSupport.OLDER_UNTESTED
     }

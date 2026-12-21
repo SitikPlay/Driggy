@@ -143,6 +143,9 @@ final class VideoChaptersHelper {
             @Override
             public void run() {
                 try {
+                    if (!AdAiClient.isVideoInChaptersCatalogBlocking(AppContext.get(), cleanAid)) {
+                        return;
+                    }
                     AdAiClient.ChaptersResult res = AdAiClient.fetchChaptersSync(cleanAid);
                     if (res.ok) {
                         CHAPTERS_CACHE.put(cleanAid, res.chapters);
@@ -154,7 +157,7 @@ final class VideoChaptersHelper {
                         }
                     }
                 } catch (Throwable t) {
-                    Log.w(TAG, "Ошибка фоновой загрузки глав видео", t);
+                    Log.w(TAG, "Ошибка фоновой загрузки частей видео", t);
                 } finally {
                     FETCH_IN_FLIGHT.remove(cleanAid);
                 }
@@ -405,7 +408,7 @@ final class VideoChaptersHelper {
             if (pts.isEmpty()) return;
 
             Context ctx = sb.getContext();
-            DriggyMd3.Palette m3 = DriggyMd3.currentPalette(ctx);
+            DriggyUiTheme.Spec spec = DriggyUiTheme.resolve(ctx);
             float cy = resolveTrackCenterY(sb);
             int activeIdx = findActiveChapterIndex(chapters, activeCurrentMs);
 
@@ -424,7 +427,7 @@ final class VideoChaptersHelper {
                 canvas.drawCircle(pt.x, cy, r + haloPad, haloPaint);
 
                 if (active) {
-                    fillPaint.setColor(m3.primary);
+                    fillPaint.setColor(spec.accent);
                     canvas.drawCircle(pt.x, cy, r, fillPaint);
                     ringPaint.setColor(0xFFFFFFFF);
                     canvas.drawCircle(pt.x, cy, Math.max(1f, r - ringStroke * 0.3f), ringPaint);
@@ -592,7 +595,7 @@ final class VideoChaptersHelper {
             View old = decor.findViewWithTag(CALLOUT_TAG);
             if (old != null) decor.removeView(old);
 
-            DriggyMd3.Palette m3 = DriggyMd3.currentPalette(host);
+            DriggyUiTheme.Spec spec = DriggyUiTheme.resolve(host);
             LinearLayout pill = new LinearLayout(host);
             pill.setTag(CALLOUT_TAG);
             pill.setOrientation(LinearLayout.HORIZONTAL);
@@ -602,18 +605,18 @@ final class VideoChaptersHelper {
             GradientDrawable bg = new GradientDrawable();
             bg.setColor(0xE813161B);
             bg.setCornerRadius(dp(host, 999));
-            bg.setStroke(Math.max(1, dp(host, 1)), DriggyMd3.applyAlpha(m3.primary, 0.72f));
+            bg.setStroke(Math.max(1, dp(host, 1)), DriggyUiTheme.applyAlpha(spec.accent, 0.72f));
             pill.setBackground(bg);
 
             TextView badge = new TextView(host);
             badge.setText(String.valueOf(index + 1));
             badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
             badge.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
-            badge.setTextColor(m3.onPrimary);
+            badge.setTextColor(spec.onAccent);
             badge.setGravity(Gravity.CENTER);
             int badgeSize = dp(host, 20);
             GradientDrawable bBg = new GradientDrawable();
-            bBg.setColor(m3.primary);
+            bBg.setColor(spec.accent);
             bBg.setShape(GradientDrawable.OVAL);
             badge.setBackground(bBg);
             LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(badgeSize, badgeSize);
@@ -640,7 +643,7 @@ final class VideoChaptersHelper {
                         pendingCalloutDismiss = null;
                     }
                     decor.removeView(v);
-                    if (BadgeHook.isCurrentUserTesterOrDeveloper(host)) {
+                    if (BadgeHook.isCurrentUserTesterOrDeveloper(host) && DriggyConfig.chaptersEditorEnabled()) {
                         openTesterEditorSheet(host, curCell, activeAweme, activeAid, durMs);
                     } else {
                         openViewerChaptersSheet(host, curCell, chapters, durMs);
@@ -708,7 +711,7 @@ final class VideoChaptersHelper {
         WeakReference<Object> ref = CELL_BY_AID.get(cleanAid);
         final Object cell = (ref != null && ref.get() != null) ? ref.get() : PlayerHook.currentActiveCell();
 
-        if (BadgeHook.isCurrentUserTesterOrDeveloper(host)) {
+        if (BadgeHook.isCurrentUserTesterOrDeveloper(host) && DriggyConfig.chaptersEditorEnabled()) {
             openTesterEditorSheet(host, cell, aweme, cleanAid, rawDurationMs);
             return;
         }
@@ -719,12 +722,14 @@ final class VideoChaptersHelper {
             return;
         }
 
-        DriggyMd3.showOverlaySnackbar(host, "Проверяем готовые части видео...", null, null);
+        DriggyUiTheme.showSnackbar(host, "Проверяем готовые части видео...");
         CHAPTER_EXECUTOR.execute(new Runnable() {
             @Override
             public void run() {
-                final AdAiClient.ChaptersResult res = AdAiClient.fetchChaptersSync(cleanAid);
-                if (res.ok && !res.chapters.isEmpty()) {
+                final AdAiClient.ChaptersResult res = AdAiClient.isVideoInChaptersCatalogBlocking(AppContext.get(), cleanAid)
+                        ? AdAiClient.fetchChaptersSync(cleanAid)
+                        : null;
+                if (res != null && res.ok && !res.chapters.isEmpty()) {
                     CHAPTERS_CACHE.put(cleanAid, res.chapters);
                     if (cleanAid.equals(activeAid)) refreshSeekBarsUi();
                 }
@@ -732,13 +737,12 @@ final class VideoChaptersHelper {
                     @Override
                     public void run() {
                         if (host.isFinishing() || host.isDestroyed()) return;
-                        if (res.ok && !res.chapters.isEmpty()) {
+                        if (res != null && res.ok && !res.chapters.isEmpty()) {
                             openViewerChaptersSheet(host, cell, res.chapters, rawDurationMs);
                         } else {
-                            DriggyMd3.showOverlaySnackbar(
+                            DriggyUiTheme.showSnackbar(
                                     host,
-                                    "Части пока не добавлены. Создавать и менять их могут тестеры и разработчики.",
-                                    null, null
+                                    "Части пока не добавлены. Создавать и менять их могут тестеры и разработчики."
                             );
                         }
                     }
@@ -753,7 +757,7 @@ final class VideoChaptersHelper {
             final List<AdAiClient.VideoChapter> chapters,
             final long rawDurationMs
     ) {
-        final DriggyMd3.Palette m3 = DriggyMd3.currentPalette(host);
+        final DriggyUiTheme.Spec spec = DriggyUiTheme.resolve(host);
         final LinearLayout content = new LinearLayout(host);
         content.setOrientation(LinearLayout.VERTICAL);
 
@@ -763,30 +767,26 @@ final class VideoChaptersHelper {
             LinearLayout card = new LinearLayout(host);
             card.setOrientation(LinearLayout.VERTICAL);
             card.setPadding(dp(host, 14), dp(host, 10), dp(host, 14), dp(host, 10));
-            GradientDrawable bg = new GradientDrawable();
-            bg.setColor(m3.surfaceContainerHigh);
-            bg.setCornerRadius(dp(host, 14));
-            card.setBackground(bg);
+            card.setBackground(DriggyUiTheme.makeGroupedRowBackground(host, spec, i, chapters.size(), false));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            lp.topMargin = i == 0 ? 0 : dp(host, 8);
+            lp.topMargin = i == 0 ? 0 : dp(host, 2);
             card.setLayoutParams(lp);
 
             TextView titleTv = new TextView(host);
             titleTv.setText((i + 1) + ". " + ch.title);
-            titleTv.setTextColor(m3.onSurface);
+            titleTv.setTextColor(spec.text);
             titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
             titleTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
             card.addView(titleTv);
 
             TextView timeTv = new TextView(host);
             timeTv.setText(formatSec(ch.startMs) + " — " + formatSec(ch.endMs));
-            timeTv.setTextColor(m3.primary);
+            timeTv.setTextColor(spec.accent);
             timeTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
             timeTv.setPadding(0, dp(host, 2), 0, 0);
             card.addView(timeTv);
 
-            DriggyMd3.attachPressMotion(card);
             card.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
@@ -801,10 +801,10 @@ final class VideoChaptersHelper {
             });
             content.addView(card);
         }
-        sheetRef[0] = DriggyMd3.showM3BottomSheet(host, m3, "Части видео", content);
+        sheetRef[0] = DriggyUiTheme.showBottomSheet(host, spec, "Части видео", content);
     }
 
-    // ------------------- Bottom Sheet редактор частей видео (только tester / developer)
+    // ------------------- Редактор частей видео (только тестер или разработчик)
 
     static void openTesterEditorSheet(
             final Context ctx,
@@ -817,22 +817,28 @@ final class VideoChaptersHelper {
         if (host == null || host.isFinishing() || host.isDestroyed()) return;
 
         if (!BadgeHook.isCurrentUserTesterOrDeveloper(host)) {
-            DriggyMd3.showOverlaySnackbar(
+            DriggyUiTheme.showSnackbar(
                     host,
-                    "Редактирование и создание частей доступно пользователям со значком тестера или разработчика",
-                    null, null
+                    "Создавать и менять части могут пользователи со значком тестера или разработчика"
+            );
+            return;
+        }
+        if (!DriggyConfig.chaptersEditorEnabled()) {
+            DriggyUiTheme.showSnackbar(
+                    host,
+                    "Включите редактор частей видео в настройках Driggy («Дополнительно»)."
             );
             return;
         }
 
         final String selfUid = BadgeHook.currentUidForActions();
         if (selfUid == null || selfUid.isEmpty()) {
-            DriggyMd3.showOverlaySnackbar(host, "Откройте профиль, чтобы определить ваш UID", null, null);
+            DriggyUiTheme.showSnackbar(host, "Откройте профиль, чтобы определить номер аккаунта");
             return;
         }
 
         final long durMs = Math.max(5_000L, rawDurationMs);
-        final DriggyMd3.Palette m3 = DriggyMd3.currentPalette(host);
+        final DriggyUiTheme.Spec spec = DriggyUiTheme.resolve(host);
         final List<AdAiClient.VideoChapter> working = new ArrayList<AdAiClient.VideoChapter>();
         List<AdAiClient.VideoChapter> initial = CHAPTERS_CACHE.get(aid);
         if (initial != null) working.addAll(initial);
@@ -841,8 +847,8 @@ final class VideoChaptersHelper {
         content.setOrientation(LinearLayout.VERTICAL);
 
         TextView subtitle = new TextView(host);
-        subtitle.setText("Разбейте ролик через ИИ или вручную — на полосе видео появятся кликабельные точки разделения для всех зрителей.");
-        subtitle.setTextColor(m3.onSurfaceVariant);
+        subtitle.setText("Разбейте ролик через ИИ или вручную — на полосе видео появятся точки перехода для всех зрителей.");
+        subtitle.setTextColor(spec.mutedText);
         subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         subtitle.setLineSpacing(0f, 1.25f);
         subtitle.setPadding(0, 0, 0, dp(host, 12));
@@ -850,13 +856,13 @@ final class VideoChaptersHelper {
 
         final LinearLayout topActions = new LinearLayout(host);
         topActions.setOrientation(LinearLayout.HORIZONTAL);
-        final TextView aiBtn = DriggyMd3.makeFilledButton(
-                host, m3, working.isEmpty() ? "Разбить с ИИ" : "Переразбить ИИ", null);
+        final TextView aiBtn = DriggyUiTheme.makePrimaryButton(
+                host, spec, working.isEmpty() ? "Разбить с ИИ" : "Переразбить ИИ", null);
         LinearLayout.LayoutParams aiLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         aiLp.rightMargin = dp(host, 8);
         topActions.addView(aiBtn, aiLp);
 
-        final TextView addBtn = DriggyMd3.makeTonalButton(host, m3, "+ Часть", null);
+        final TextView addBtn = DriggyUiTheme.makeTonalButton(host, spec, "+ Часть", null);
         topActions.addView(addBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         content.addView(topActions);
 
@@ -868,7 +874,7 @@ final class VideoChaptersHelper {
         ProgressBar pb = new ProgressBar(host);
         progressRow.addView(pb, new LinearLayout.LayoutParams(dp(host, 20), dp(host, 20)));
         final TextView progressTv = new TextView(host);
-        progressTv.setTextColor(m3.primary);
+        progressTv.setTextColor(spec.accent);
         progressTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         progressTv.setPadding(dp(host, 10), 0, 0, 0);
         progressRow.addView(progressTv);
@@ -881,7 +887,7 @@ final class VideoChaptersHelper {
         lcLp.topMargin = dp(host, 12);
         content.addView(listContainer, lcLp);
 
-        final TextView saveBtn = DriggyMd3.makeFilledButton(host, m3, "Сохранить изменения для всех", null);
+        final TextView saveBtn = DriggyUiTheme.makePrimaryButton(host, spec, "Сохранить для всех", null);
         LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         sLp.topMargin = dp(host, 12);
@@ -897,7 +903,7 @@ final class VideoChaptersHelper {
                 if (working.isEmpty()) {
                     TextView empty = new TextView(host);
                     empty.setText("Частей пока нет. Нажмите «Разбить с ИИ» или добавьте первую часть вручную.");
-                    empty.setTextColor(m3.onSurfaceVariant);
+                    empty.setTextColor(spec.mutedText);
                     empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
                     empty.setPadding(dp(host, 4), dp(host, 6), dp(host, 4), dp(host, 6));
                     listContainer.addView(empty);
@@ -912,13 +918,11 @@ final class VideoChaptersHelper {
                     row.setGravity(Gravity.CENTER_VERTICAL);
                     row.setMinimumHeight(dp(host, 56));
                     row.setPadding(dp(host, 12), dp(host, 10), dp(host, 10), dp(host, 10));
-                    GradientDrawable bg = new GradientDrawable();
-                    bg.setColor(m3.surfaceContainer);
-                    bg.setCornerRadius(dp(host, m3.expressive ? 16 : 10));
-                    row.setBackground(bg);
+                    row.setBackground(DriggyUiTheme.makeGroupedRowBackground(
+                            host, spec, i, working.size(), false));
                     LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                    rLp.bottomMargin = dp(host, 8);
+                    rLp.bottomMargin = i < working.size() - 1 ? dp(host, 2) : dp(host, 6);
                     row.setLayoutParams(rLp);
 
                     LinearLayout col = new LinearLayout(host);
@@ -926,14 +930,14 @@ final class VideoChaptersHelper {
 
                     TextView tvTitle = new TextView(host);
                     tvTitle.setText((idx + 1) + ". " + ch.title);
-                    tvTitle.setTextColor(m3.onSurface);
+                    tvTitle.setTextColor(spec.text);
                     tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
                     tvTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
                     col.addView(tvTitle);
 
                     TextView tvTime = new TextView(host);
                     tvTime.setText(formatSec(ch.startMs) + " – " + formatSec(ch.endMs));
-                    tvTime.setTextColor(m3.onSurfaceVariant);
+                    tvTime.setTextColor(spec.mutedText);
                     tvTime.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
                     col.addView(tvTime);
 
@@ -947,10 +951,10 @@ final class VideoChaptersHelper {
                     });
                     row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-                    TextView editBtn = DriggyMd3.makeOutlinedButton(host, m3, "Изм.", new View.OnClickListener() {
+                    TextView editBtn = DriggyUiTheme.makeTonalButton(host, spec, "Изм.", new View.OnClickListener() {
                         @Override
                         public void onClick(View v) {
-                            openChapterEditDialog(host, m3, durMs, working, idx, renderListRef[0]);
+                            openChapterEditDialog(host, spec, durMs, working, idx, renderListRef[0]);
                         }
                     });
                     row.addView(editBtn);
@@ -970,15 +974,15 @@ final class VideoChaptersHelper {
                 working.add(new AdAiClient.VideoChapter(start, end, "Часть " + (working.size() + 1)));
                 int newIdx = working.size() - 1;
                 renderListRef[0].run();
-                openChapterEditDialog(host, m3, durMs, working, newIdx, renderListRef[0]);
+                openChapterEditDialog(host, spec, durMs, working, newIdx, renderListRef[0]);
             }
         });
 
-        aiBtn.setOnClickListener(new View.OnClickListener() {
+        final Runnable runAiSplit = new Runnable() {
             @Override
-            public void onClick(View v) {
+            public void run() {
                 progressRow.setVisibility(View.VISIBLE);
-                progressTv.setText("Извлекаем кадры и делим видео с помощью ИИ...");
+                progressTv.setText("Готовим кадры и делим видео с помощью ИИ...");
                 aiBtn.setEnabled(false);
                 saveBtn.setEnabled(false);
 
@@ -1011,27 +1015,30 @@ final class VideoChaptersHelper {
                                     refreshSeekBarsUi();
                                     aiBtn.setText("Переразбить ИИ");
                                     renderListRef[0].run();
-                                    DriggyMd3.showOverlaySnackbar(
-                                            host,
-                                            "ИИ выделил частей: " + res.chapters.size(),
-                                            null, null
-                                    );
+                                    DriggyUiTheme.showSnackbar(host, "ИИ выделил частей: " + res.chapters.size());
                                 } else {
                                     String err = !res.errorMessage.isEmpty()
                                             ? res.errorMessage
                                             : "Не удалось разбить видео на части";
-                                    DriggyMd3.showOverlaySnackbar(host, err, null, null);
+                                    DriggyUiTheme.showSnackbar(host, err);
                                 }
                             }
                         });
                     }
                 });
             }
-        });
+        };
 
-        saveBtn.setOnClickListener(new View.OnClickListener() {
+        aiBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                ensureChaptersConsent(host, runAiSplit);
+            }
+        });
+
+        final Runnable runSaveChapters = new Runnable() {
+            @Override
+            public void run() {
                 progressRow.setVisibility(View.VISIBLE);
                 progressTv.setText("Сохраняем части на сервер для всех зрителей...");
                 saveBtn.setEnabled(false);
@@ -1053,16 +1060,14 @@ final class VideoChaptersHelper {
                                     CHAPTERS_CACHE.put(aid, res.chapters);
                                     refreshSeekBarsUi();
                                     if (sheetRef[0] != null) sheetRef[0].dismiss();
-                                    DriggyMd3.showOverlaySnackbar(
+                                    DriggyUiTheme.showSnackbar(
                                             host,
-                                            "Сохранено частей: " + res.chapters.size() + " — точки добавлены на полосу видео",
-                                            null, null
+                                            "Сохранено частей: " + res.chapters.size() + " — точки добавлены на полосу видео"
                                     );
                                 } else {
-                                    DriggyMd3.showOverlaySnackbar(
+                                    DriggyUiTheme.showSnackbar(
                                             host,
-                                            !res.errorMessage.isEmpty() ? res.errorMessage : "Ошибка сохранения",
-                                            null, null
+                                            !res.errorMessage.isEmpty() ? res.errorMessage : "Не удалось сохранить части"
                                     );
                                 }
                             }
@@ -1070,14 +1075,42 @@ final class VideoChaptersHelper {
                     }
                 });
             }
+        };
+
+        saveBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ensureChaptersConsent(host, runSaveChapters);
+            }
         });
 
-        sheetRef[0] = DriggyMd3.showM3BottomSheet(host, m3, "Разбить на части", content);
+        sheetRef[0] = DriggyUiTheme.showBottomSheet(host, spec, "Разбить на части", content);
+    }
+
+    private static void ensureChaptersConsent(final Activity host, final Runnable onAllowed) {
+        if (DriggyConfig.consentChaptersCreate()) {
+            onAllowed.run();
+            return;
+        }
+        DriggyUiTheme.showConsentDialog(
+                host,
+                DriggyUiTheme.IconKind.CHAPTERS,
+                "Разрешить отправку для оглавления?",
+                "Для создания и правки частей на сервер Driggy (а при авторазбивке — и в Google) отправляются ваш номер аккаунта, несколько кадров и описание ролика. Готовые части станут видны всем зрителям.",
+                new Runnable() {
+                    @Override
+                    public void run() {
+                        DriggyConfig.setConsent(DriggyConfig.KEY_CONSENT_CHAPTERS_CREATE, true);
+                        onAllowed.run();
+                    }
+                },
+                null
+        );
     }
 
     private static void openChapterEditDialog(
             final Activity host,
-            final DriggyMd3.Palette m3,
+            final DriggyUiTheme.Spec spec,
             final long durMs,
             final List<AdAiClient.VideoChapter> working,
             final int index,
@@ -1089,7 +1122,7 @@ final class VideoChaptersHelper {
         LinearLayout form = new LinearLayout(host);
         form.setOrientation(LinearLayout.VERTICAL);
 
-        final EditText etTitle = makeStyledField(host, m3, "Название части", current.title,
+        final EditText etTitle = makeStyledField(host, spec, "Название части", current.title,
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         form.addView(etTitle);
 
@@ -1099,31 +1132,31 @@ final class VideoChaptersHelper {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         trLp.topMargin = dp(host, 10);
 
-        final EditText etStart = makeStyledField(host, m3, "Начало (сек)",
+        final EditText etStart = makeStyledField(host, spec, "Начало (сек)",
                 String.valueOf(Math.round(current.startMs / 1000.0)), InputType.TYPE_CLASS_NUMBER);
         LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         sLp.rightMargin = dp(host, 8);
         timeRow.addView(etStart, sLp);
 
-        final EditText etEnd = makeStyledField(host, m3, "Конец (сек)",
+        final EditText etEnd = makeStyledField(host, spec, "Конец (сек)",
                 String.valueOf(Math.round(current.endMs / 1000.0)), InputType.TYPE_CLASS_NUMBER);
         timeRow.addView(etEnd, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         form.addView(timeRow, trLp);
 
-        DriggyMd3.showM3Dialog(
+        DriggyUiTheme.showDialog(
                 host,
-                m3,
+                spec,
                 null,
                 "Редактировать часть",
                 "Укажите название и границы в секундах (до " + Math.round(durMs / 1000.0) + " с).",
                 form,
                 "Применить",
-                new DriggyMd3.OnDialogClickListener() {
+                new DriggyUiTheme.DialogAction() {
                     @Override
                     public boolean onClick(Dialog dialog) {
                         String title = etTitle.getText().toString().trim();
                         if (title.isEmpty()) {
-                            DriggyMd3.showOverlaySnackbar(host, "Введите название части", null, null);
+                            DriggyUiTheme.showSnackbar(host, "Введите название части");
                             return false;
                         }
                         long startSec = parseSec(etStart.getText().toString(), 0L);
@@ -1136,7 +1169,7 @@ final class VideoChaptersHelper {
                     }
                 },
                 "Удалить",
-                new DriggyMd3.OnDialogClickListener() {
+                new DriggyUiTheme.DialogAction() {
                     @Override
                     public boolean onClick(Dialog dialog) {
                         if (index >= 0 && index < working.size()) {
@@ -1149,20 +1182,20 @@ final class VideoChaptersHelper {
         );
     }
 
-    private static EditText makeStyledField(Context ctx, DriggyMd3.Palette m3, String hint, String value, int inputType) {
+    private static EditText makeStyledField(Context ctx, DriggyUiTheme.Spec spec, String hint, String value, int inputType) {
         EditText et = new EditText(ctx);
         et.setInputType(inputType);
         et.setHint(hint);
         et.setText(value);
-        et.setTextColor(m3.onSurface);
-        et.setHintTextColor(m3.onSurfaceVariant);
+        et.setTextColor(spec.text);
+        et.setHintTextColor(spec.mutedText);
         et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
         et.setMinimumHeight(dp(ctx, 48));
         et.setPadding(dp(ctx, 12), dp(ctx, 10), dp(ctx, 12), dp(ctx, 10));
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(m3.surfaceContainer);
-        bg.setCornerRadius(dp(ctx, 12));
-        bg.setStroke(Math.max(1, dp(ctx, 1)), m3.outlineVariant);
+        bg.setColor(spec.cardAlt);
+        bg.setCornerRadius(dp(ctx, spec.smallRadiusDp));
+        bg.setStroke(Math.max(1, dp(ctx, 1)), spec.stroke);
         et.setBackground(bg);
         return et;
     }
@@ -1183,7 +1216,7 @@ final class VideoChaptersHelper {
     }
 
     private static Activity resolveActivity(Context ctx) {
-        Activity a = DriggyMd3.findActivity(ctx);
+        Activity a = DriggyUiTheme.findActivity(ctx);
         if (a != null && !a.isFinishing() && !a.isDestroyed()) return a;
         return DriggySettingsInjector.currentTopActivity();
     }

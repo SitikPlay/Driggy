@@ -184,17 +184,23 @@ public final class ShareHook {
         return DriggyConfig.reportAdShare() || DriggyConfig.videoChaptersEnabled();
     }
 
+    static boolean isSupported(Context ctx) {
+        if (ctx != null) ensureMetaLoaded(ctx);
+        String ifaceName = runtimeProps.getProperty("share.sheetAction.iface", "");
+        return !ifaceName.isEmpty();
+    }
+
     private static List<Object> buildDriggyActions(ClassLoader cl, Aweme aweme) {
         List<Object> actions = new ArrayList<Object>(2);
         if (DriggyConfig.reportAdShare()) {
-            Object a = createDriggySheetAction(cl, aweme, ACTION_KEY, ACTION_LABEL, DriggyMd3.GlyphKind.SHIELD);
+            Object a = createDriggySheetAction(cl, aweme, ACTION_KEY, ACTION_LABEL, DriggyUiTheme.IconKind.SHIELD);
             if (a != null) actions.add(a);
         }
         if (DriggyConfig.videoChaptersEnabled()) {
             try {
                 if (aweme != null && aweme.getVideo() != null) {
                     Object b = createDriggySheetAction(
-                            cl, aweme, ACTION_CHAPTERS_KEY, ACTION_CHAPTERS_LABEL, DriggyMd3.GlyphKind.CHAPTERS);
+                            cl, aweme, ACTION_CHAPTERS_KEY, ACTION_CHAPTERS_LABEL, DriggyUiTheme.IconKind.CHAPTERS);
                     if (b != null) actions.add(b);
                 }
             } catch (Throwable ignored) {
@@ -210,7 +216,7 @@ public final class ShareHook {
             final Aweme aweme,
             final String actionKey,
             final String actionLabel,
-            final DriggyMd3.GlyphKind glyphKind
+            final DriggyUiTheme.IconKind glyphKind
     ) {
         try {
             String ifaceName = runtimeProps.getProperty("share.sheetAction.iface", "");
@@ -323,29 +329,29 @@ public final class ShareHook {
         }
     }
 
-    private static void applyActionBadgeIcon(ImageView iv, DriggyMd3.GlyphKind glyph) {
+    private static void applyActionBadgeIcon(ImageView iv, DriggyUiTheme.IconKind glyph) {
         if (iv == null) return;
         try {
             Context ctx = iv.getContext();
             if (ctx == null) return;
             iv.setTag(SHARE_BADGE_VIEW_TAG);
             iv.clearColorFilter();
-            DriggyMd3.Palette m3 = DriggyMd3.currentPalette(ctx);
+            DriggyUiTheme.Spec spec = DriggyUiTheme.resolve(ctx);
             float d = ctx.getResources().getDisplayMetrics().density;
             int sizePx = Math.max(Math.round(48f * d), iv.getWidth() > 0 ? iv.getWidth() : Math.round(48f * d));
             Bitmap bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888);
             Canvas c = new Canvas(bmp);
             Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-            p.setColor(m3.primary);
+            p.setColor(spec.accent);
             c.drawCircle(sizePx / 2f, sizePx / 2f, sizePx / 2f, p);
             Paint glyphPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-            DriggyMd3.drawGlyph(
+            DriggyUiTheme.drawIconGlyph(
                     c,
-                    glyph != null ? glyph : DriggyMd3.GlyphKind.SHIELD,
+                    glyph != null ? glyph : DriggyUiTheme.IconKind.SHIELD,
                     sizePx / 2f,
                     sizePx / 2f,
                     sizePx * 0.27f,
-                    m3.onPrimary,
+                    spec.onAccent,
                     glyphPaint
             );
             Drawable bd = new BitmapDrawable(ctx.getResources(), bmp);
@@ -381,12 +387,7 @@ public final class ShareHook {
                     Log.e(TAG, "Ошибка выполнения действия Поделиться: " + actionKey, t);
                     Activity act = resolveHostActivity(rawCtx);
                     if (act != null) {
-                        DriggyMd3.showOverlaySnackbar(
-                                act,
-                                "Не удалось открыть: " + t.getClass().getSimpleName(),
-                                null,
-                                null
-                        );
+                        DriggyUiTheme.showSnackbar(act, "Не удалось открыть окно");
                     }
                 }
             }
@@ -397,18 +398,41 @@ public final class ShareHook {
         final Activity host = resolveHostActivity(rawCtx);
         if (host == null || aweme == null) return;
 
-        final String aid = extractAid(aweme);
-        final String authorUid = extractAuthorUid(aweme);
-        final long totalMs = resolveDurationMs(aweme);
-        final ArrayList<String> videoUrls = new ArrayList<String>(collectVideoUrls(aweme));
+        final Runnable launchEditor = new Runnable() {
+            @Override
+            public void run() {
+                final String aid = extractAid(aweme);
+                final long totalMs = resolveDurationMs(aweme);
+                final ArrayList<String> videoUrls = new ArrayList<String>(collectVideoUrls(aweme));
 
-        Intent intent = new Intent(host, DriggyAdEditorActivity.class);
-        intent.putExtra(DriggyAdEditorActivity.EXTRA_AID, aid);
-        intent.putExtra(DriggyAdEditorActivity.EXTRA_AUTHOR_UID, authorUid);
-        intent.putExtra(DriggyAdEditorActivity.EXTRA_DURATION_MS, totalMs);
-        intent.putStringArrayListExtra(DriggyAdEditorActivity.EXTRA_VIDEO_URLS, videoUrls);
-        host.startActivity(intent);
-        host.overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out);
+                Intent intent = new Intent(host, DriggyAdEditorActivity.class);
+                intent.putExtra(DriggyAdEditorActivity.EXTRA_AID, aid);
+                intent.putExtra(DriggyAdEditorActivity.EXTRA_AUTHOR_UID, "");
+                intent.putExtra(DriggyAdEditorActivity.EXTRA_DURATION_MS, totalMs);
+                intent.putStringArrayListExtra(DriggyAdEditorActivity.EXTRA_VIDEO_URLS, videoUrls);
+                host.startActivity(intent);
+                host.overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out);
+            }
+        };
+
+        if (!DriggyConfig.consentAdReport()) {
+            DriggyUiTheme.showConsentDialog(
+                    host,
+                    DriggyUiTheme.IconKind.SHIELD,
+                    "Отправка фрагмента на проверку",
+                    "Отмеченный фрагмент ролика будет отправлен на сервер Driggy и в сервис Google только для однократной проверки рекламы и нигде не сохраняется.\n\nЧтобы дополнительно сохранять обезличенные отметки времени для улучшения фильтра, включите «Помогать улучшать фильтр рекламы» в настройках.",
+                    new Runnable() {
+                        @Override
+                        public void run() {
+                            DriggyConfig.setConsent(DriggyConfig.KEY_CONSENT_AD_REPORT, true);
+                            launchEditor.run();
+                        }
+                    },
+                    null
+            );
+            return;
+        }
+        launchEditor.run();
     }
 
     // ------------------- Вспомогательные методы reflection / Aweme
@@ -678,9 +702,9 @@ public final class ShareHook {
     }
 
     private static Activity resolveHostActivity(Context candidate) {
-        Activity act = DriggyMd3.findActivity(candidate);
+        Activity act = DriggyUiTheme.findActivity(candidate);
         if (act != null && !act.isFinishing() && !act.isDestroyed()) return act;
-        act = DriggyMd3.findActivity(AppContext.get());
+        act = DriggyUiTheme.findActivity(AppContext.get());
         return (act != null && !act.isFinishing() && !act.isDestroyed()) ? act : null;
     }
 
