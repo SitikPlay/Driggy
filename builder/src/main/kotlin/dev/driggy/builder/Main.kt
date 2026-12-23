@@ -113,7 +113,9 @@ fun main(args: Array<String>) {
     val (extraAssets, badgeCount) = BadgeAssetsLoader.loadExtraAssets(badgesFile, iconsDir)
     println("==> Значков вшито в APK: $badgeCount (файлов assets: ${extraAssets.size})")
 
-    val keystoreFile = keystorePath?.let { File(it) } ?: File(workDir, "driggy-release.p12")
+    val keystoreFile = keystorePath?.let { p ->
+        File(p).let { f -> if (f.isAbsolute || f.exists()) f else File(projectRoot, p) }
+    } ?: File(workDir, "driggy-release.p12")
     val outFile = outputPath?.let {
         File(it).let { f -> if (f.isAbsolute) f else File(projectRoot, it) }
     } ?: File(distDir, "Driggy $verName.apk")

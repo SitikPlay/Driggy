@@ -9,13 +9,17 @@ package dev.driggy.core
 
 import java.io.ByteArrayOutputStream
 import java.math.BigInteger
+import java.security.MessageDigest
 import java.security.PrivateKey
 import java.security.PublicKey
+import java.security.SecureRandom
 import java.security.Signature
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import javax.security.auth.x500.X500Principal
 
 /**
  * Компактный DER-генератор самоподписанного X.509-сертификата (SHA256withRSA),
@@ -24,30 +28,32 @@ import java.util.TimeZone
 internal object MinimalX509Builder {
 
     fun buildSelfSigned(publicKey: PublicKey, privateKey: PrivateKey, cnValue: String): ByteArray {
-        val now = Date()
-        val expiry = Date(now.time + 25L * 365 * 24 * 3600 * 1000)
+        val nowMs = System.currentTimeMillis()
+        // Сдвигаем notBefore на 1 час назад для устойчивости к расхождению системных часов
+        val notBefore = Date(nowMs - 3_600_000L)
+        val expiry = Calendar.getInstance(TimeZone.getTimeZone("UTC"), Locale.US).apply {
+            timeInMillis = nowMs
+            add(Calendar.YEAR, 25)
+        }.time
 
         val version = derExplicit(0, derInteger(BigInteger.valueOf(2))) // v3
-        val serial = derInteger(BigInteger.valueOf(System.currentTimeMillis() and 0x7FFFFFFFL))
+        val serialBytes = ByteArray(8).also { SecureRandom().nextBytes(it) }
+        val serialInt = BigInteger(1, serialBytes).takeIf { it > BigInteger.ZERO } ?: BigInteger.ONE
+        val serial = derInteger(serialInt)
         val sigAlg = derSequence(
             derOid(intArrayOf(1, 2, 840, 113549, 1, 1, 11)), // sha256WithRSAEncryption
             derNull(),
         )
-        val name = derSequence(
-            derSet(
-                derSequence(
-                    derOid(intArrayOf(2, 5, 4, 3)), // CN
-                    derUtf8String(cnValue),
-                ),
-            ),
-        )
+        val name = encodeDistinguishedName(cnValue)
         val validity = derSequence(
-            derUtcTime(now),
-            derUtcTime(expiry),
+            derX509Time(notBefore),
+            derX509Time(expiry),
         )
         val spki = publicKey.encoded
+        val skiExt = buildSubjectKeyIdentifierExtension(spki)
+        val extensions = derExplicit(3, derSequence(skiExt))
 
-        val tbsCert = derSequence(version, serial, sigAlg, name, validity, name, spki)
+        val tbsCert = derSequence(version, serial, sigAlg, name, validity, name, spki, extensions)
 
         val signer = Signature.getInstance("SHA256withRSA")
         signer.initSign(privateKey)
@@ -59,6 +65,66 @@ internal object MinimalX509Builder {
             sigAlg,
             derBitString(sigBytes),
         )
+    }
+
+    private fun encodeDistinguishedName(subject: String): ByteArray {
+        val trimmed = subject.trim()
+        if (trimmed.contains('=')) {
+            try {
+                return X500Principal(trimmed).encoded
+            } catch (_: IllegalArgumentException) {
+                // Фоллбэк на одиночный CN, если строка не является валидным RFC 2253 DN
+            }
+        }
+        return derSequence(
+            derSet(
+                derSequence(
+                    derOid(intArrayOf(2, 5, 4, 3)), // CN
+                    derUtf8String(trimmed),
+                ),
+            ),
+        )
+    }
+
+    private fun buildSubjectKeyIdentifierExtension(spki: ByteArray): ByteArray {
+        val spkBytes = extractSubjectPublicKeyBytes(spki) ?: spki
+        val digest = MessageDigest.getInstance("SHA-1").digest(spkBytes)
+        return derSequence(
+            derOid(intArrayOf(2, 5, 29, 14)), // id-ce-subjectKeyIdentifier
+            derOctetString(derOctetString(digest)),
+        )
+    }
+
+    private fun extractSubjectPublicKeyBytes(spki: ByteArray): ByteArray? {
+        if (spki.isEmpty() || (spki[0].toInt() and 0xFF) != 0x30) return null
+        val (outerPos, outerEnd) = readDerBounds(spki, 0) ?: return null
+        if (outerPos >= outerEnd || (spki[outerPos].toInt() and 0xFF) != 0x30) return null
+        val (_, algEnd) = readDerBounds(spki, outerPos) ?: return null
+        if (algEnd >= outerEnd || (spki[algEnd].toInt() and 0xFF) != 0x03) return null
+        val (bitPos, bitEnd) = readDerBounds(spki, algEnd) ?: return null
+        if (bitPos >= bitEnd) return null
+        // Первый байт BIT STRING — число неиспользуемых бит (0x00)
+        return spki.copyOfRange(bitPos + 1, bitEnd)
+    }
+
+    private fun readDerBounds(data: ByteArray, offset: Int): Pair<Int, Int>? {
+        var pos = offset + 1
+        if (pos >= data.size) return null
+        val firstLen = data[pos++].toInt() and 0xFF
+        val len = if ((firstLen and 0x80) == 0) {
+            firstLen
+        } else {
+            val numBytes = firstLen and 0x7F
+            if (numBytes == 0 || numBytes > 4 || pos + numBytes > data.size) return null
+            var acc = 0
+            for (i in 0 until numBytes) {
+                acc = (acc shl 8) or (data[pos++].toInt() and 0xFF)
+            }
+            acc
+        }
+        val end = pos + len
+        if (end > data.size || end < pos) return null
+        return pos to end
     }
 
     private fun derTag(tag: Int, content: ByteArray): ByteArray {
@@ -103,13 +169,27 @@ internal object MinimalX509Builder {
     private fun derUtf8String(text: String): ByteArray =
         derTag(0x0C, text.toByteArray(Charsets.UTF_8))
 
+    private fun derOctetString(bytes: ByteArray): ByteArray =
+        derTag(0x04, bytes)
+
     private fun derBitString(bytes: ByteArray): ByteArray =
         derTag(0x03, byteArrayOf(0x00) + bytes)
 
-    private fun derUtcTime(date: Date): ByteArray {
-        val fmt = SimpleDateFormat("yyMMddHHmmss'Z'", Locale.US)
-        fmt.timeZone = TimeZone.getTimeZone("UTC")
-        return derTag(0x17, fmt.format(date).toByteArray(Charsets.US_ASCII))
+    /**
+     * По RFC 5280 (раздел 4.1.2.5) годы 1950..2049 кодируются как UTCTime (0x17),
+     * а годы < 1950 или >= 2050 — обязательно как GeneralizedTime (0x18).
+     */
+    private fun derX509Time(date: Date): ByteArray {
+        val utcTz = TimeZone.getTimeZone("UTC")
+        val cal = Calendar.getInstance(utcTz, Locale.US).apply { time = date }
+        val year = cal.get(Calendar.YEAR)
+        return if (year in 1950..2049) {
+            val fmt = SimpleDateFormat("yyMMddHHmmss'Z'", Locale.US).apply { timeZone = utcTz }
+            derTag(0x17, fmt.format(date).toByteArray(Charsets.US_ASCII))
+        } else {
+            val fmt = SimpleDateFormat("yyyyMMddHHmmss'Z'", Locale.US).apply { timeZone = utcTz }
+            derTag(0x18, fmt.format(date).toByteArray(Charsets.US_ASCII))
+        }
     }
 
     private fun derOid(arcs: IntArray): ByteArray {
