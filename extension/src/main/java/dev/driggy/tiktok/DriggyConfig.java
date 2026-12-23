@@ -44,6 +44,12 @@ public final class DriggyConfig {
 
     // Встроенный адрес Driggy API (строго через relay-proxy, без секретов и ключей в APK)
     public static final String GITHUB_REPO = "SitikPlay/Driggy";
+    public static final String DRIGGY_RELEASE_VERSION = "48.3.3";
+    public static final String FONT_STANDARD = "standard";
+    public static final String FONT_SERIF = "serif";
+    public static final String FONT_CONDENSED = "condensed";
+    public static final String FONT_MONO = "mono";
+    public static final String FONT_CUSTOM = "custom";
     public static final String DEFAULT_BADGE_API_URL = "https://driggy-api.vercel.app";
     private static final String BLOCKED_DIRECT_NEON_HOST = "aws.neon.tech";
     // 2027-01-01T00:00:00+03:00 (2026-12-31T21:00:00Z)
@@ -73,6 +79,11 @@ public final class DriggyConfig {
     public static final String KEY_AMOLED_DARK = "amoled_dark";
     public static final String KEY_ACCENT_MODE = "accent_mode";
     public static final String KEY_ACCENT_COLOR = "accent_color";
+    public static final String KEY_FONT_PRESET = "ui_font_preset";
+    public static final String KEY_CUSTOM_FONT_PATH = "ui_custom_font_path";
+    public static final String KEY_CUSTOM_FONT_NAME = "ui_custom_font_name";
+    public static final String KEY_FAVORITE_SETTINGS = "favorite_setting_ids";
+    public static final String KEY_LAST_SEEN_CHANGELOG_VERSION = "last_seen_changelog_version";
     public static final String KEY_LOADING_SHAPES = "loading_shapes";
     public static final String KEY_DISGUISE_TIKTOK = "disguise_as_tiktok";
 
@@ -111,6 +122,9 @@ public final class DriggyConfig {
     public static final String KEY_CONSENT_CHAPTERS_CREATE = "consent_chapters_create_v1";
     public static final String KEY_CONSENT_BADGE_SELF_SYNC = "consent_badge_self_sync_v1";
 
+    private static final String KEY_UPDATE_LAST_CHECK_MS = "update_last_check_ms";
+    private static final String KEY_UPDATE_DISMISSED_TAG = "update_dismissed_tag";
+
     private static final String KEY_SKIN_PAGE = "skin_page";
     private static final String KEY_SKIN_CARD = "skin_card";
     private static final String KEY_SKIN_TEXT = "skin_text";
@@ -137,6 +151,10 @@ public final class DriggyConfig {
     private static volatile Boolean cachedGoogleAuthFallback;
     private static volatile Integer cachedUiThemeMode;
     private static volatile Boolean cachedAmoledDark;
+    private static volatile String cachedFontPreset;
+    private static volatile String cachedCustomFontPath;
+    private static volatile String cachedCustomFontName;
+    private static volatile List<String> cachedFavoriteIds;
     private static volatile Boolean cachedLoadingShapes;
     private static volatile Boolean cachedDisguiseTiktok;
     private static volatile Boolean cachedNoWatermark;
@@ -213,6 +231,9 @@ public final class DriggyConfig {
             ed.putBoolean(KEY_AMOLED_DARK, false);
             ed.putInt(KEY_ACCENT_MODE, defaultAccentMode());
             ed.putInt(KEY_ACCENT_COLOR, DEFAULT_ACCENT);
+            ed.putString(KEY_FONT_PRESET, FONT_STANDARD);
+            ed.putString(KEY_FAVORITE_SETTINGS, "");
+            ed.putString(KEY_LAST_SEEN_CHANGELOG_VERSION, DRIGGY_RELEASE_VERSION);
             ed.putBoolean(KEY_LOADING_SHAPES, false);
             ed.putBoolean(KEY_DISGUISE_TIKTOK, false);
             ed.putBoolean(KEY_NO_WATERMARK, true);
@@ -382,6 +403,191 @@ public final class DriggyConfig {
         DriggyUiTheme.notifyThemeChanged();
     }
 
+    public static int defaultAccentModeForDevice() {
+        return defaultAccentMode();
+    }
+
+    public static boolean isValidFontPreset(String preset) {
+        if (preset == null) return false;
+        return FONT_STANDARD.equals(preset)
+                || FONT_SERIF.equals(preset)
+                || FONT_CONDENSED.equals(preset)
+                || FONT_MONO.equals(preset)
+                || FONT_CUSTOM.equals(preset);
+    }
+
+    public static String fontPreset() {
+        String known = cachedFontPreset;
+        if (known != null) return known;
+        SharedPreferences sp = prefs();
+        String raw = sp != null ? sp.getString(KEY_FONT_PRESET, FONT_STANDARD) : FONT_STANDARD;
+        String clean = raw == null ? FONT_STANDARD : raw.trim().toLowerCase(Locale.ROOT);
+        if (!isValidFontPreset(clean)) clean = FONT_STANDARD;
+        cachedFontPreset = clean;
+        return clean;
+    }
+
+    public static void setFontPreset(String preset) {
+        String clean = preset == null ? FONT_STANDARD : preset.trim().toLowerCase(Locale.ROOT);
+        if (!isValidFontPreset(clean)) clean = FONT_STANDARD;
+        cachedFontPreset = clean;
+        SharedPreferences sp = prefs();
+        if (sp != null) {
+            sp.edit().putString(KEY_FONT_PRESET, clean).apply();
+        }
+        try {
+            DriggyFontManager.invalidateCache();
+            DriggyUiTheme.notifyThemeChanged();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static String customFontPath() {
+        String known = cachedCustomFontPath;
+        if (known != null) return known;
+        SharedPreferences sp = prefs();
+        String raw = sp != null ? sp.getString(KEY_CUSTOM_FONT_PATH, "") : "";
+        String clean = raw == null ? "" : raw.trim();
+        cachedCustomFontPath = clean;
+        return clean;
+    }
+
+    public static String customFontName() {
+        String known = cachedCustomFontName;
+        if (known != null) return known;
+        SharedPreferences sp = prefs();
+        String raw = sp != null ? sp.getString(KEY_CUSTOM_FONT_NAME, "") : "";
+        String clean = raw == null ? "" : raw.trim();
+        cachedCustomFontName = clean;
+        return clean;
+    }
+
+    public static void setCustomFont(String path, String name) {
+        String cleanPath = path == null ? "" : path.trim();
+        String cleanName = name == null ? "" : name.trim();
+        cachedCustomFontPath = cleanPath;
+        cachedCustomFontName = cleanName;
+        cachedFontPreset = cleanPath.isEmpty() ? FONT_STANDARD : FONT_CUSTOM;
+        SharedPreferences sp = prefs();
+        if (sp != null) {
+            SharedPreferences.Editor ed = sp.edit();
+            if (cleanPath.isEmpty()) {
+                ed.remove(KEY_CUSTOM_FONT_PATH);
+                ed.remove(KEY_CUSTOM_FONT_NAME);
+                ed.putString(KEY_FONT_PRESET, FONT_STANDARD);
+            } else {
+                ed.putString(KEY_CUSTOM_FONT_PATH, cleanPath);
+                ed.putString(KEY_CUSTOM_FONT_NAME, cleanName.isEmpty() ? "Мой шрифт" : cleanName);
+                ed.putString(KEY_FONT_PRESET, FONT_CUSTOM);
+            }
+            ed.apply();
+        }
+        try {
+            DriggyFontManager.invalidateCache();
+            DriggyUiTheme.notifyThemeChanged();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static void clearCustomFont() {
+        cachedCustomFontPath = "";
+        cachedCustomFontName = "";
+        if (FONT_CUSTOM.equals(cachedFontPreset)) {
+            cachedFontPreset = FONT_STANDARD;
+        }
+        SharedPreferences sp = prefs();
+        if (sp != null) {
+            SharedPreferences.Editor ed = sp.edit();
+            ed.remove(KEY_CUSTOM_FONT_PATH);
+            ed.remove(KEY_CUSTOM_FONT_NAME);
+            if (FONT_CUSTOM.equals(sp.getString(KEY_FONT_PRESET, FONT_STANDARD))) {
+                ed.putString(KEY_FONT_PRESET, FONT_STANDARD);
+            }
+            ed.apply();
+        }
+        try {
+            DriggyFontManager.invalidateCache();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static synchronized List<String> favoriteSettingIds() {
+        List<String> known = cachedFavoriteIds;
+        if (known != null) return new ArrayList<String>(known);
+        SharedPreferences sp = prefs();
+        String raw = sp != null ? sp.getString(KEY_FAVORITE_SETTINGS, "") : "";
+        List<String> parsed = parseFavoriteIdsString(raw);
+        cachedFavoriteIds = Collections.unmodifiableList(new ArrayList<String>(parsed));
+        return parsed;
+    }
+
+    public static List<String> parseFavoriteIdsString(String raw) {
+        LinkedHashSet<String> set = new LinkedHashSet<String>();
+        if (raw != null && !raw.trim().isEmpty()) {
+            for (String part : raw.split(",")) {
+                String clean = part == null ? "" : part.trim();
+                if (!clean.isEmpty()) set.add(clean);
+            }
+        }
+        return new ArrayList<String>(set);
+    }
+
+    public static synchronized void setFavoriteSettingIds(List<String> ids) {
+        LinkedHashSet<String> cleanSet = new LinkedHashSet<String>();
+        if (ids != null) {
+            for (String id : ids) {
+                String c = id == null ? "" : id.trim();
+                if (!c.isEmpty()) cleanSet.add(c);
+            }
+        }
+        List<String> list = new ArrayList<String>(cleanSet);
+        cachedFavoriteIds = Collections.unmodifiableList(list);
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < list.size(); i++) {
+            if (i > 0) sb.append(',');
+            sb.append(list.get(i));
+        }
+        SharedPreferences sp = prefs();
+        if (sp != null) {
+            sp.edit().putString(KEY_FAVORITE_SETTINGS, sb.toString()).apply();
+        }
+    }
+
+    public static boolean isFavoriteSetting(String id) {
+        if (id == null || id.trim().isEmpty()) return false;
+        return favoriteSettingIds().contains(id.trim());
+    }
+
+    public static synchronized boolean toggleFavoriteSetting(String id) {
+        String clean = id == null ? "" : id.trim();
+        if (clean.isEmpty()) return false;
+        List<String> ids = favoriteSettingIds();
+        boolean added;
+        if (ids.contains(clean)) {
+            ids.remove(clean);
+            added = false;
+        } else {
+            ids.add(clean);
+            added = true;
+        }
+        setFavoriteSettingIds(ids);
+        return added;
+    }
+
+    public static String lastSeenChangelogVersion() {
+        SharedPreferences sp = prefs();
+        String raw = sp != null ? sp.getString(KEY_LAST_SEEN_CHANGELOG_VERSION, "") : "";
+        return raw == null ? "" : raw.trim();
+    }
+
+    public static void markChangelogSeen(String version) {
+        String clean = version == null ? "" : version.trim();
+        SharedPreferences sp = prefs();
+        if (sp != null && !clean.isEmpty()) {
+            sp.edit().putString(KEY_LAST_SEEN_CHANGELOG_VERSION, clean).apply();
+        }
+    }
+
     public static boolean loadingShapes() {
         return false;
     }
@@ -549,6 +755,32 @@ public final class DriggyConfig {
 
     public static void setConsent(String key, boolean granted) {
         setBool(key, granted);
+    }
+
+    public static long updateLastCheckMs() {
+        SharedPreferences sp = prefs();
+        return sp == null ? 0L : sp.getLong(KEY_UPDATE_LAST_CHECK_MS, 0L);
+    }
+
+    public static void setUpdateLastCheckMs(long tsMs) {
+        SharedPreferences sp = prefs();
+        if (sp != null) sp.edit().putLong(KEY_UPDATE_LAST_CHECK_MS, Math.max(0L, tsMs)).apply();
+    }
+
+    public static String updateDismissedTag() {
+        SharedPreferences sp = prefs();
+        String raw = sp != null ? sp.getString(KEY_UPDATE_DISMISSED_TAG, "") : "";
+        return raw == null ? "" : raw.trim();
+    }
+
+    public static void setUpdateDismissedTag(String tag) {
+        SharedPreferences sp = prefs();
+        if (sp == null) return;
+        String clean = tag == null ? "" : tag.trim();
+        SharedPreferences.Editor ed = sp.edit();
+        if (clean.isEmpty()) ed.remove(KEY_UPDATE_DISMISSED_TAG);
+        else ed.putString(KEY_UPDATE_DISMISSED_TAG, clean);
+        ed.apply();
     }
 
     public static boolean tiktokNewEmojis() {
@@ -1068,6 +1300,10 @@ public final class DriggyConfig {
         cachedGoogleAuthFallback = null;
         cachedUiThemeMode = null;
         cachedAmoledDark = null;
+        cachedFontPreset = null;
+        cachedCustomFontPath = null;
+        cachedCustomFontName = null;
+        cachedFavoriteIds = null;
         cachedLoadingShapes = null;
         cachedDisguiseTiktok = null;
         cachedNoWatermark = null;

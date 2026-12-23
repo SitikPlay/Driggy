@@ -123,6 +123,7 @@ public final class DriggyOnboardingActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        DriggyMd3.hideSoftInput(getWindow() != null ? getWindow().getDecorView() : null);
         if (currentStep <= STEP_THEME) {
             skipOnboarding();
             return;
@@ -164,20 +165,27 @@ public final class DriggyOnboardingActivity extends Activity {
     }
 
     private void skipOnboarding() {
+        DriggyMd3.hideSoftInput(getWindow() != null ? getWindow().getDecorView() : null);
         DriggyConfig.setOnboardingCompleted(true);
+        DriggyConfig.markChangelogSeen(DriggyConfig.DRIGGY_RELEASE_VERSION);
         setResult(RESULT_CANCELED);
         finish();
         overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out);
     }
 
     private void completeOnboarding() {
+        DriggyMd3.hideSoftInput(getWindow() != null ? getWindow().getDecorView() : null);
         DriggyConfig.setOnboardingCompleted(true);
+        DriggyConfig.markChangelogSeen(DriggyConfig.DRIGGY_RELEASE_VERSION);
         setResult(RESULT_OK);
         finish();
         overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out);
     }
 
     private void renderStep() {
+        if (currentStep != STEP_REGION) {
+            DriggyMd3.hideSoftInput(getWindow() != null ? getWindow().getDecorView() : null);
+        }
         spec = DriggyUiTheme.resolve(this);
         DriggyUiTheme.configureSystemBars(this, spec);
 
@@ -236,6 +244,7 @@ public final class DriggyOnboardingActivity extends Activity {
 
         root.addView(shell, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        DriggyUiTheme.applySelectedFont(this, root);
         setContentView(root);
     }
 

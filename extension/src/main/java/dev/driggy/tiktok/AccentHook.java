@@ -206,6 +206,24 @@ public final class AccentHook {
         return hsv[1] >= 0.18f;
     }
 
+    public static int materialYouSeedForPreview() {
+        if (DriggyConfig.prefs() == null) return DriggyConfig.DEFAULT_ACCENT;
+        int resolved = 0;
+        try {
+            if (DriggyConfig.accentMode() == DriggyConfig.ACCENT_MODE_MATERIAL_YOU) {
+                resolved = wallpaperColor();
+            }
+            if (resolved == 0) {
+                resolved = DriggyConfig.storedAccentColor();
+            }
+        } catch (Throwable ignored) {
+        }
+        if (resolved == 0 || resolved == TIKTOK_PINK) {
+            resolved = DriggyConfig.DEFAULT_ACCENT;
+        }
+        return 0xFF000000 | resolved;
+    }
+
     public static int colour() {
         int c = cachedAccent;
         if (c != 0) return c;

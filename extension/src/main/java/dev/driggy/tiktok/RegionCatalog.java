@@ -265,6 +265,18 @@ public final class RegionCatalog {
 
     private RegionCatalog() {}
 
+    public static boolean isValidIso(String iso) {
+        if (iso == null) return false;
+        String normalized = iso.trim().toLowerCase(java.util.Locale.ROOT);
+        if (normalized.isEmpty()) return false;
+        for (RegionEntry entry : ENTRIES) {
+            if (entry.iso.equals(normalized)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public static RegionEntry findByIso(String iso) {
         if (iso != null) {
             String normalized = iso.trim().toLowerCase(java.util.Locale.ROOT);

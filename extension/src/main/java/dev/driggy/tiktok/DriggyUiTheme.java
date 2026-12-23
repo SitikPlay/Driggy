@@ -11,6 +11,7 @@ import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.pm.PackageInfo;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -19,11 +20,14 @@ import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
+import android.text.Layout;
+import android.text.TextPaint;
 import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.util.Log;
@@ -207,6 +211,7 @@ final class DriggyUiTheme {
         final DriggyMd3.Palette palette;
 
         final int accent;
+        final int textAccent;
         final int onAccent;
         final int surface;
         final int card;
@@ -272,6 +277,8 @@ final class DriggyUiTheme {
             this.dark = dark;
             this.palette = palette;
             this.accent = accent;
+            int adjAccent = DriggyMd3.ensureForegroundContrast(accent, card, 4.5f);
+            this.textAccent = DriggyMd3.ensureForegroundContrast(adjAccent, surface, 4.5f);
             this.onAccent = DriggyThemeSkin.luminance(accent) > 0.56f ? 0xFF101317 : 0xFFFFFFFF;
             this.surface = surface;
             this.card = card;
@@ -279,9 +286,14 @@ final class DriggyUiTheme {
             this.divider = divider;
             this.stroke = stroke;
             this.text = text;
-            this.mutedText = mutedText;
-            this.subtleText = subtleText;
-            this.sectionHeaderColor = sectionHeaderColor;
+            int safeMuted = DriggyMd3.ensureForegroundContrast(mutedText, card, 4.5f);
+            this.mutedText = DriggyMd3.ensureForegroundContrast(safeMuted, surface, 4.5f);
+            this.subtleText = DriggyMd3.ensureForegroundContrast(subtleText, card, 3.6f);
+            this.sectionHeaderColor = DriggyMd3.ensureForegroundContrast(
+                    DriggyMd3.ensureForegroundContrast(sectionHeaderColor, surface, 4.5f),
+                    card,
+                    4.5f
+            );
             this.primaryContainer = primaryContainer;
             this.onPrimaryContainer = onPrimaryContainer;
             this.secondaryContainer = secondaryContainer;
@@ -295,35 +307,35 @@ final class DriggyUiTheme {
 
             if (dark) {
                 this.infoBg = standard ? 0xFF19222E : DriggyMd3.blend(card, 0xFF60A5FA, 0.18f);
-                this.infoFg = 0xFFBFDBFE;
+                this.infoFg = DriggyMd3.ensureForegroundContrast(0xFFBFDBFE, this.infoBg, 4.5f);
                 this.infoStroke = 0x4460A5FA;
 
                 this.warnBg = standard ? 0xFF281F13 : DriggyMd3.blend(card, 0xFFF59E0B, 0.18f);
-                this.warnFg = 0xFFFDE68A;
+                this.warnFg = DriggyMd3.ensureForegroundContrast(0xFFFDE68A, this.warnBg, 4.5f);
                 this.warnStroke = 0x48F59E0B;
 
                 this.dangerBg = standard ? 0xFF2A1619 : DriggyMd3.blend(card, 0xFFEF4444, 0.20f);
-                this.dangerFg = 0xFFFECACA;
+                this.dangerFg = DriggyMd3.ensureForegroundContrast(0xFFFECACA, this.dangerBg, 4.5f);
                 this.dangerStroke = 0x55EF4444;
 
                 this.okBg = standard ? 0xFF14271D : DriggyMd3.blend(card, 0xFF22C55E, 0.18f);
-                this.okFg = 0xFFBBF7D0;
+                this.okFg = DriggyMd3.ensureForegroundContrast(0xFFBBF7D0, this.okBg, 4.5f);
                 this.okStroke = 0x4822C55E;
             } else {
                 this.infoBg = standard ? 0xFFEFF6FF : DriggyMd3.blend(surface, 0xFF2563EB, 0.10f);
-                this.infoFg = 0xFF1E3A8A;
+                this.infoFg = DriggyMd3.ensureForegroundContrast(0xFF1E3A8A, this.infoBg, 4.5f);
                 this.infoStroke = 0x332563EB;
 
                 this.warnBg = standard ? 0xFFFFF7ED : DriggyMd3.blend(surface, 0xFFD97706, 0.11f);
-                this.warnFg = 0xFF78350F;
+                this.warnFg = DriggyMd3.ensureForegroundContrast(0xFF78350F, this.warnBg, 4.5f);
                 this.warnStroke = 0x3CD97706;
 
                 this.dangerBg = standard ? 0xFFFEF2F2 : DriggyMd3.blend(surface, 0xFFDC2626, 0.11f);
-                this.dangerFg = 0xFF7F1D1D;
+                this.dangerFg = DriggyMd3.ensureForegroundContrast(0xFF7F1D1D, this.dangerBg, 4.5f);
                 this.dangerStroke = 0x44DC2626;
 
                 this.okBg = standard ? 0xFFF0FDF4 : DriggyMd3.blend(surface, 0xFF16A34A, 0.10f);
-                this.okFg = 0xFF14532D;
+                this.okFg = DriggyMd3.ensureForegroundContrast(0xFF14532D, this.okBg, 4.5f);
                 this.okStroke = 0x3616A34A;
             }
         }
@@ -407,6 +419,57 @@ final class DriggyUiTheme {
             return Spec.buildStandard(skin, DriggyMd3.Palette.build(safeCtx, skin.dark, AccentHook.TIKTOK_PINK));
         }
         return provider.buildSpec(safeCtx, skin);
+    }
+
+    static Spec resolveForPreview(Context ctx, int themeMode) {
+        Context safeCtx = ctx != null ? ctx : AppContext.get();
+        DriggyThemeSkin skin = DriggyThemeSkin.remembered(safeCtx);
+        if (themeMode == DriggyConfig.THEME_MATERIAL_YOU) {
+            DriggyMd3.Palette pal = DriggyMd3.Palette.buildForMode(
+                    safeCtx, skin.dark, AccentHook.materialYouSeedForPreview(), true, DriggyConfig.amoledDark());
+            return Spec.buildMaterialYou(skin, pal);
+        }
+        DriggyMd3.Palette stdPal = DriggyMd3.Palette.buildForMode(
+                safeCtx, skin.dark, AccentHook.TIKTOK_PINK, false, false);
+        return Spec.buildStandard(skin, stdPal);
+    }
+
+    static void applySelectedFont(Context ctx, View root) {
+        if (root == null) return;
+        try {
+            DriggyFontManager.FontPair fp = DriggyFontManager.resolveFontPair(ctx);
+            DriggyFontManager.applyToViewTree(root, fp);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static void attachFavoriteLongPress(
+            final View target,
+            final String settingTitle,
+            final String settingId,
+            final Runnable afterToggle
+    ) {
+        if (target == null || settingId == null || settingId.trim().isEmpty()) return;
+        final String cleanId = settingId.trim();
+        target.setLongClickable(true);
+        target.setOnLongClickListener(new View.OnLongClickListener() {
+            @Override
+            public boolean onLongClick(View v) {
+                try {
+                    v.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+                } catch (Throwable ignored) {
+                }
+                boolean added = DriggyConfig.toggleFavoriteSetting(cleanId);
+                String name = (settingTitle != null && !settingTitle.trim().isEmpty())
+                        ? ("«" + settingTitle.trim() + "» ") : "Настройка ";
+                showSnackbar(v.getContext(),
+                        added ? (name + "добавлена в избранное") : (name + "убрана из избранного"));
+                if (afterToggle != null) {
+                    afterToggle.run();
+                }
+                return true;
+            }
+        });
     }
 
     static int dp(Context ctx, int value) {
@@ -546,14 +609,14 @@ final class DriggyUiTheme {
 
         LinearLayout adaptiveCol = new LinearLayout(activity);
         adaptiveCol.setOrientation(LinearLayout.VERTICAL);
-        adaptiveCol.setPadding(dp(activity, 16), dp(activity, 4), dp(activity, 16), dp(activity, 32));
+        adaptiveCol.setPadding(dp(activity, 16), dp(activity, 4), dp(activity, 16), dp(activity, 28));
 
         if (!spec.standard && useLargeCollapsibleHeader) {
             largeHeaderWrap.setOrientation(LinearLayout.VERTICAL);
-            largeHeaderWrap.setPadding(dp(activity, 4), dp(activity, 8), dp(activity, 4), dp(activity, 14));
+            largeHeaderWrap.setPadding(dp(activity, 4), dp(activity, 2), dp(activity, 4), dp(activity, 10));
             largeTitle.setText(title);
             largeTitle.setTextColor(spec.text);
-            largeTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 28f);
+            largeTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 25f);
             largeTitle.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
             largeHeaderWrap.addView(largeTitle);
             adaptiveCol.addView(largeHeaderWrap);
@@ -587,11 +650,19 @@ final class DriggyUiTheme {
             });
         }
 
+        final View highlightTarget = (initialScrollY == 0) ? findFirstHighlightedView(contentBody) : null;
         if (initialScrollY > 0) {
             scroll.post(new Runnable() {
                 @Override
                 public void run() {
                     scroll.scrollTo(0, initialScrollY);
+                }
+            });
+        } else if (highlightTarget != null) {
+            scroll.post(new Runnable() {
+                @Override
+                public void run() {
+                    scrollToChildView(scroll, scrollContent, highlightTarget, dp(activity, 88));
                 }
             });
         }
@@ -600,7 +671,42 @@ final class DriggyUiTheme {
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         root.addView(shell, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        applySelectedFont(activity, root);
         return root;
+    }
+
+    private static View findFirstHighlightedView(View root) {
+        if (root == null) return null;
+        if (Boolean.TRUE.equals(root.getTag(0x4452484C))) {
+            return root;
+        }
+        if (root instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) root;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                View found = findFirstHighlightedView(vg.getChildAt(i));
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    private static void scrollToChildView(ScrollView scroll, ViewGroup rootContainer, View target, int topPaddingPx) {
+        if (scroll == null || rootContainer == null || target == null) return;
+        try {
+            int y = 0;
+            View cur = target;
+            while (cur != null && cur != rootContainer) {
+                y += cur.getTop();
+                Object p = cur.getParent();
+                cur = (p instanceof View) ? (View) p : null;
+            }
+            if (cur != rootContainer) return;
+            int desired = Math.max(0, y - topPaddingPx);
+            int maxScroll = Math.max(0, rootContainer.getHeight() - scroll.getHeight());
+            if (desired > maxScroll) desired = maxScroll;
+            scroll.smoothScrollTo(0, desired);
+        } catch (Throwable ignored) {
+        }
     }
 
     static TextView makeSectionHeader(Context ctx, Spec spec, String title) {
@@ -609,7 +715,7 @@ final class DriggyUiTheme {
         tv.setTextColor(spec.sectionHeaderColor);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, spec.standard ? 13f : 13.5f);
         tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        tv.setPadding(dp(ctx, 4), dp(ctx, 16), dp(ctx, 4), dp(ctx, 8));
+        tv.setPadding(dp(ctx, 4), dp(ctx, 12), dp(ctx, 4), dp(ctx, 6));
         return tv;
     }
 
@@ -653,7 +759,7 @@ final class DriggyUiTheme {
         LinearLayout box = new LinearLayout(ctx);
         box.setOrientation(LinearLayout.HORIZONTAL);
         box.setGravity(Gravity.CENTER_VERTICAL);
-        box.setMinimumHeight(dp(ctx, 48));
+        box.setMinimumHeight(dp(ctx, 46));
         box.setPadding(dp(ctx, 14), dp(ctx, 2), dp(ctx, 8), dp(ctx, 2));
 
         GradientDrawable bg = new GradientDrawable();
@@ -677,10 +783,11 @@ final class DriggyUiTheme {
         }
         et.setTextColor(spec.text);
         et.setHintTextColor(spec.mutedText);
-        et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+        et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         et.setSingleLine(true);
+        et.setEllipsize(TextUtils.TruncateAt.END);
         et.setBackground(null);
-        et.setPadding(0, dp(ctx, 10), 0, dp(ctx, 10));
+        et.setPadding(0, dp(ctx, 8), 0, dp(ctx, 8));
         box.addView(et, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         final TextView clearBtn = new TextView(ctx);
@@ -739,7 +846,14 @@ final class DriggyUiTheme {
 
             for (int i = 0; i < rows.size(); i++) {
                 View r = rows.get(i);
-                r.setBackground(new ColorDrawable(Color.TRANSPARENT));
+                boolean hl = Boolean.TRUE.equals(r.getTag(0x4452484C));
+                Drawable baseBg = new ColorDrawable(
+                        hl ? DriggyMd3.blend(spec.card, spec.accent, spec.dark ? 0.16f : 0.10f) : Color.TRANSPARENT);
+                if (r.isClickable()) {
+                    r.setBackground(wrapWithRowRipple(ctx, spec, baseBg, new ColorDrawable(Color.WHITE)));
+                } else {
+                    r.setBackground(baseBg);
+                }
                 container.addView(r, new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
                 if (i < rows.size() - 1) {
@@ -747,7 +861,7 @@ final class DriggyUiTheme {
                     div.setBackgroundColor(spec.divider);
                     LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(ctx, 1)));
-                    dLp.leftMargin = dp(ctx, 50);
+                    dLp.leftMargin = dp(ctx, 46);
                     container.addView(div, dLp);
                 }
             }
@@ -763,7 +877,14 @@ final class DriggyUiTheme {
             View r = rows.get(i);
             Object hlObj = r.getTag(0x4452484C); // "DRHL" highlight tag
             boolean hl = Boolean.TRUE.equals(hlObj);
-            r.setBackground(makeGroupedRowBackground(ctx, spec, i, count, hl));
+            GradientDrawable rowBg = makeGroupedRowBackground(ctx, spec, i, count, hl);
+            if (r.isClickable()) {
+                GradientDrawable mask = makeGroupedRowBackground(ctx, spec, i, count, false);
+                mask.setColor(Color.WHITE);
+                r.setBackground(wrapWithRowRipple(ctx, spec, rowBg, mask));
+            } else {
+                r.setBackground(rowBg);
+            }
             LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             rLp.bottomMargin = (i == count - 1) ? dp(ctx, 8) : dp(ctx, spec.rowGapDp);
@@ -865,9 +986,26 @@ final class DriggyUiTheme {
         );
     }
 
+    static Drawable wrapWithRowRipple(Context ctx, Spec spec, Drawable content, Drawable mask) {
+        int rippleColor = DriggyMd3.applyAlpha(spec.text, spec.dark ? 0.12f : 0.08f);
+        return DriggyMd3.makeRippleDrawable(content, mask, rippleColor);
+    }
+
+    static Drawable makeGroupedRowRippleBackground(
+            Context ctx,
+            Spec spec,
+            int index,
+            int count,
+            boolean highlighted
+    ) {
+        GradientDrawable content = makeGroupedRowBackground(ctx, spec, index, count, highlighted);
+        GradientDrawable mask = makeGroupedRowBackground(ctx, spec, index, count, false);
+        mask.setColor(Color.WHITE);
+        return wrapWithRowRipple(ctx, spec, content, mask);
+    }
     /**
      * Иконка элемента: в «Стандартной» — линейная иконка без фона;
-     * в «Material You» — единый тональный круг 40dp (secondaryContainer / onSecondaryContainer).
+     * в «Material You» — единый тональный круг 36dp (secondaryContainer / onSecondaryContainer).
      */
     static View makeIconBadge(
             Context ctx,
@@ -882,9 +1020,9 @@ final class DriggyUiTheme {
 
     static View makeRowIcon(Context ctx, Spec spec, IconKind kind) {
         if (spec.standard) {
-            return makeIconBadge(ctx, spec, kind, Color.TRANSPARENT, spec.mutedText, 24);
+            return makeIconBadge(ctx, spec, kind, Color.TRANSPARENT, spec.mutedText, 22);
         }
-        return makeIconBadge(ctx, spec, kind, spec.secondaryContainer, spec.onSecondaryContainer, 40);
+        return makeIconBadge(ctx, spec, kind, spec.secondaryContainer, spec.onSecondaryContainer, 36);
     }
 
     static View makeChevron(Context ctx, Spec spec) {
@@ -933,7 +1071,7 @@ final class DriggyUiTheme {
         if (!spec.standard) {
             return DriggyMd3.makeTextButton(ctx, spec.palette, label, listener);
         }
-        return makeStyledButton(ctx, spec, label, Color.TRANSPARENT, spec.accent, 0, listener);
+        return makeStyledButton(ctx, spec, label, Color.TRANSPARENT, spec.textAccent, 0, listener);
     }
 
     private static TextView makeStyledButton(
@@ -951,9 +1089,12 @@ final class DriggyUiTheme {
         btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         btn.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         btn.setGravity(Gravity.CENTER);
+        btn.setSingleLine(false);
+        btn.setMaxLines(2);
+        btn.setEllipsize(TextUtils.TruncateAt.END);
         btn.setMinHeight(dp(ctx, 48));
         btn.setMinimumWidth(dp(ctx, 64));
-        btn.setPadding(dp(ctx, 18), dp(ctx, 10), dp(ctx, 18), dp(ctx, 10));
+        btn.setPadding(dp(ctx, 16), dp(ctx, 10), dp(ctx, 16), dp(ctx, 10));
 
         GradientDrawable gd = new GradientDrawable();
         gd.setColor(bgColor);
@@ -961,7 +1102,11 @@ final class DriggyUiTheme {
         if ((strokeColor >>> 24) != 0) {
             gd.setStroke(Math.max(1, dp(ctx, 1)), strokeColor);
         }
-        btn.setBackground(gd);
+        GradientDrawable mask = new GradientDrawable();
+        mask.setColor(Color.WHITE);
+        mask.setCornerRadius(dp(ctx, spec.buttonRadiusDp));
+        int rippleColor = DriggyMd3.applyAlpha((bgColor >>> 24) != 0 ? fgColor : spec.text, 0.14f);
+        btn.setBackground(DriggyMd3.makeRippleDrawable(gd, mask, rippleColor));
         if (listener != null) btn.setOnClickListener(listener);
         DriggyMd3.attachPressMotion(btn);
         return btn;
@@ -1039,13 +1184,13 @@ final class DriggyUiTheme {
     }
 
     static LinearLayout makeSegmentedChoice(
-            Context ctx,
-            Spec spec,
+            final Context ctx,
+            final Spec spec,
             String[] labels,
             int selectedIdx,
             final ToggleChoiceListener onSelect
     ) {
-        LinearLayout seg = new LinearLayout(ctx);
+        final LinearLayout seg = new LinearLayout(ctx);
         seg.setOrientation(LinearLayout.HORIZONTAL);
         seg.setPadding(dp(ctx, 4), dp(ctx, 4), dp(ctx, 4), dp(ctx, 4));
         GradientDrawable segBg = new GradientDrawable();
@@ -1053,6 +1198,7 @@ final class DriggyUiTheme {
         segBg.setCornerRadius(dp(ctx, spec.standard ? 10 : 999));
         seg.setBackground(segBg);
 
+        final TextView[] pills = new TextView[labels.length];
         for (int i = 0; i < labels.length; i++) {
             final int idx = i;
             boolean sel = (i == selectedIdx);
@@ -1070,9 +1216,22 @@ final class DriggyUiTheme {
                 pill.setCornerRadius(dp(ctx, spec.standard ? 8 : 999));
                 tv.setBackground(pill);
             }
+            pills[i] = tv;
             tv.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
+                    for (int k = 0; k < pills.length; k++) {
+                        boolean active = (k == idx);
+                        pills[k].setTextColor(active ? spec.onAccent : spec.mutedText);
+                        if (active) {
+                            GradientDrawable pill = new GradientDrawable();
+                            pill.setColor(spec.accent);
+                            pill.setCornerRadius(dp(ctx, spec.standard ? 8 : 999));
+                            pills[k].setBackground(pill);
+                        } else {
+                            pills[k].setBackground(null);
+                        }
+                    }
                     if (onSelect != null) onSelect.onSelected(idx);
                 }
             });
@@ -1109,12 +1268,20 @@ final class DriggyUiTheme {
                 ? ("Не работает в этой версии TikTok (" + resolveTikTokVersion(ctx) + ")")
                 : subtitle, unavailable);
 
-        if (rightValue != null && !rightValue.trim().isEmpty() && !unavailable) {
+        if (unavailable) {
+            TextView unavailPill = makeTagPill(ctx, spec, "Недоступно", spec.cardAlt, spec.mutedText);
+            LinearLayout.LayoutParams uLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            uLp.rightMargin = dp(ctx, 6);
+            row.addView(unavailPill, uLp);
+        } else if (rightValue != null && !rightValue.trim().isEmpty()) {
             TextView valTv = new TextView(ctx);
             valTv.setText(rightValue.trim());
             valTv.setTextColor(spec.mutedText);
             valTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
             valTv.setSingleLine(true);
+            valTv.setMaxWidth(dp(ctx, 132));
+            valTv.setGravity(Gravity.END);
             valTv.setEllipsize(TextUtils.TruncateAt.END);
             LinearLayout.LayoutParams vLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1134,7 +1301,29 @@ final class DriggyUiTheme {
                     }
                 }
             });
-            DriggyMd3.attachPressMotion(row);
+        }
+        return row;
+    }
+
+    static LinearLayout makeInfoRow(
+            final Context ctx,
+            final Spec spec,
+            IconKind icon,
+            String title,
+            String subtitle,
+            String pillText,
+            boolean highlighted,
+            final View.OnClickListener onClick
+    ) {
+        LinearLayout row = baseRowContainer(ctx, spec, highlighted, false);
+        addRowLeadingIcon(ctx, spec, row, icon, false);
+        addRowTexts(ctx, spec, row, title, subtitle, false);
+        if (pillText != null && !pillText.trim().isEmpty()) {
+            TextView pill = makeTagPill(ctx, spec, pillText.trim(), spec.cardAlt, spec.mutedText);
+            row.addView(pill);
+        }
+        if (onClick != null) {
+            row.setOnClickListener(onClick);
         }
         return row;
     }
@@ -1186,7 +1375,10 @@ final class DriggyUiTheme {
         });
         switchRef[0] = toggle;
         toggle.setContentDescription(title);
-        if (unavailable) toggle.setEnabled(false);
+        if (unavailable) {
+            toggle.setEnabled(false);
+            toggle.setAlpha(0.55f);
+        }
         row.addView(toggle);
 
         row.setOnClickListener(new View.OnClickListener() {
@@ -1199,7 +1391,6 @@ final class DriggyUiTheme {
                 }
             }
         });
-        DriggyMd3.attachPressMotion(row);
         return row;
     }
 
@@ -1223,7 +1414,10 @@ final class DriggyUiTheme {
                 ? ("Не работает в этой версии TikTok (" + resolveTikTokVersion(ctx) + ")")
                 : subtitle, unavailable);
 
-        if (actionLabel != null && !actionLabel.isEmpty() && !unavailable) {
+        if (unavailable) {
+            TextView pill = makeTagPill(ctx, spec, "Недоступно", spec.cardAlt, spec.mutedText);
+            row.addView(pill);
+        } else if (actionLabel != null && !actionLabel.isEmpty()) {
             TextView pill = makeTagPill(
                     ctx,
                     spec,
@@ -1244,7 +1438,6 @@ final class DriggyUiTheme {
                 }
             }
         });
-        DriggyMd3.attachPressMotion(row);
         return row;
     }
 
@@ -1269,13 +1462,10 @@ final class DriggyUiTheme {
         LinearLayout row = new LinearLayout(ctx);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setMinimumHeight(dp(ctx, 52));
-        row.setPadding(dp(ctx, 14), dp(ctx, 12), dp(ctx, 14), dp(ctx, 12));
+        row.setMinimumHeight(dp(ctx, 50));
+        row.setPadding(dp(ctx, 12), dp(ctx, 10), dp(ctx, 12), dp(ctx, 10));
         if (highlighted) {
             row.setTag(0x4452484C, Boolean.TRUE);
-        }
-        if (unavailable) {
-            row.setAlpha(0.56f);
         }
         return row;
     }
@@ -1291,15 +1481,15 @@ final class DriggyUiTheme {
         View badge;
         if (spec.standard) {
             badge = makeIconBadge(ctx, spec, icon, Color.TRANSPARENT,
-                    unavailable ? spec.subtleText : spec.mutedText, 24);
+                    unavailable ? spec.subtleText : spec.mutedText, 22);
         } else {
             badge = makeIconBadge(ctx, spec, icon,
                     unavailable ? spec.cardAlt : spec.secondaryContainer,
-                    unavailable ? spec.mutedText : spec.onSecondaryContainer, 40);
+                    unavailable ? spec.mutedText : spec.onSecondaryContainer, 36);
         }
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                dp(ctx, spec.standard ? 24 : 40), dp(ctx, spec.standard ? 24 : 40));
-        lp.rightMargin = dp(ctx, spec.standard ? 14 : 12);
+                dp(ctx, spec.standard ? 22 : 36), dp(ctx, spec.standard ? 22 : 36));
+        lp.rightMargin = dp(ctx, 12);
         row.addView(badge, lp);
     }
 
@@ -1315,22 +1505,28 @@ final class DriggyUiTheme {
         col.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams colLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        colLp.rightMargin = dp(ctx, 8);
+        colLp.rightMargin = dp(ctx, 6);
 
         TextView tvTitle = new TextView(ctx);
         tvTitle.setText(title);
-        tvTitle.setTextColor(unavailable ? spec.mutedText : spec.text);
-        tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.2f);
+        tvTitle.setTextColor(unavailable ? DriggyMd3.blend(spec.text, spec.mutedText, 0.45f) : spec.text);
+        tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
         tvTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        if (Build.VERSION.SDK_INT >= 23) {
+            tvTitle.setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE);
+        }
         col.addView(tvTitle);
 
         if (subtitle != null && !subtitle.trim().isEmpty()) {
             TextView tvSub = new TextView(ctx);
             tvSub.setText(subtitle.trim());
             tvSub.setTextColor(spec.mutedText);
-            tvSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.6f);
+            tvSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
             tvSub.setLineSpacing(dp(ctx, 1), 1.0f);
             tvSub.setPadding(0, dp(ctx, 2), 0, 0);
+            if (Build.VERSION.SDK_INT >= 23) {
+                tvSub.setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE);
+            }
             col.addView(tvSub);
         }
         row.addView(col, colLp);
@@ -1387,7 +1583,7 @@ final class DriggyUiTheme {
     ) {
         LinearLayout tile = new LinearLayout(ctx);
         tile.setOrientation(LinearLayout.VERTICAL);
-        tile.setPadding(dp(ctx, 8), dp(ctx, 8), dp(ctx, 8), dp(ctx, 10));
+        tile.setPadding(dp(ctx, 7), dp(ctx, 7), dp(ctx, 7), dp(ctx, 9));
 
         GradientDrawable tileBg = new GradientDrawable();
         tileBg.setColor(selected ? spec.primaryContainer : spec.card);
@@ -1396,33 +1592,38 @@ final class DriggyUiTheme {
                 selected ? spec.accent : spec.stroke);
         tile.setBackground(tileBg);
 
-        int previewAccent = m3Preview ? AccentHook.colour() : AccentHook.TIKTOK_PINK;
+        int previewAccent = m3Preview ? AccentHook.materialYouSeedForPreview() : AccentHook.TIKTOK_PINK;
         tile.addView(new ThemeMockupMiniView(ctx, spec.dark, m3Preview, previewAccent),
-                new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 112)));
+                new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 108)));
 
         LinearLayout titleRow = new LinearLayout(ctx);
         titleRow.setOrientation(LinearLayout.HORIZONTAL);
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
-        titleRow.setPadding(dp(ctx, 2), dp(ctx, 8), dp(ctx, 2), 0);
+        titleRow.setPadding(dp(ctx, 2), dp(ctx, 7), dp(ctx, 2), 0);
 
         TextView tvTitle = new TextView(ctx);
         tvTitle.setText(titleText);
         tvTitle.setTextColor(selected ? spec.onPrimaryContainer : spec.text);
-        tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         tvTitle.setSingleLine(true);
         tvTitle.setEllipsize(TextUtils.TruncateAt.END);
         tvTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        if (Build.VERSION.SDK_INT >= 26) {
+            tvTitle.setAutoSizeTextTypeUniformWithConfiguration(10, 13, 1, TypedValue.COMPLEX_UNIT_SP);
+        }
         titleRow.addView(tvTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         if (selected) {
-            View chk = makeIconBadge(ctx, spec, IconKind.CHECK, spec.accent, spec.onAccent, 20);
-            titleRow.addView(chk, new LinearLayout.LayoutParams(dp(ctx, 20), dp(ctx, 20)));
+            View chk = makeIconBadge(ctx, spec, IconKind.CHECK, spec.accent, spec.onAccent, 18);
+            LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(dp(ctx, 18), dp(ctx, 18));
+            cLp.leftMargin = dp(ctx, 4);
+            titleRow.addView(chk, cLp);
         }
         tile.addView(titleRow);
 
         TextView tvSub = new TextView(ctx);
         tvSub.setText(subText);
-        tvSub.setTextColor(selected ? DriggyMd3.applyAlpha(spec.onPrimaryContainer, 0.85f) : spec.mutedText);
+        tvSub.setTextColor(selected ? DriggyMd3.applyAlpha(spec.onPrimaryContainer, 0.86f) : spec.mutedText);
         tvSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         tvSub.setSingleLine(true);
         tvSub.setEllipsize(TextUtils.TruncateAt.END);
@@ -1441,6 +1642,7 @@ final class DriggyUiTheme {
         private final boolean dark;
         private final boolean m3Preview;
         private final int accent;
+        private final TextPaint textPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF rect = new RectF();
 
@@ -1457,12 +1659,10 @@ final class DriggyUiTheme {
             float h = getHeight();
             if (w <= 0 || h <= 0) return;
             float d = getResources().getDisplayMetrics().density;
-            float s = getResources().getDisplayMetrics().scaledDensity;
-            boolean compact = w < 220f * d;
-            float pad = (compact ? 6f : 9f) * d;
-            float headerH = (compact ? 25f : 31f) * d;
-            float rowGap = m3Preview ? 5f * d : 1f * d;
-            float rowH = (h - headerH - pad * 3f - rowGap) / 2f;
+            float pad = Math.max(5f * d, w * 0.055f);
+            float headerH = Math.max(20f * d, h * 0.24f);
+            float rowGap = m3Preview ? Math.max(3f * d, h * 0.045f) : Math.max(1f, d);
+            float rowH = Math.max(18f * d, (h - headerH - pad * 2f - rowGap) / 2f);
             int bgColor = m3Preview ? (dark ? 0xFF131A16 : 0xFFF1F6F1)
                     : (dark ? 0xFF090909 : 0xFFF9F9F9);
             int cardColor = m3Preview ? (dark ? 0xFF263129 : 0xFFFFFFFF)
@@ -1475,71 +1675,95 @@ final class DriggyUiTheme {
             rect.set(0, 0, w, h);
             canvas.drawRoundRect(rect, 12f * d, 12f * d, paint);
 
+            float headerCenterY = pad + headerH * 0.44f;
+            float headerArrowX = pad + 3f * d;
+            float arrowArm = Math.min(5f * d, headerH * 0.20f);
             paint.setColor(textColor);
-            paint.setTextSize((compact ? 11f : 13f) * s);
-            paint.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-            canvas.drawText("Driggy", pad + (compact ? 18f : 23f) * d,
-                    pad + (compact ? 15f : 18f) * d, paint);
             paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(1.7f * d);
-            float arrowX = pad + 4f * d;
-            float arrowY = pad + (compact ? 10f : 13f) * d;
-            canvas.drawLine(arrowX + 6f * d, arrowY - 5f * d, arrowX, arrowY, paint);
-            canvas.drawLine(arrowX, arrowY, arrowX + 6f * d, arrowY + 5f * d, paint);
+            paint.setStrokeWidth(Math.max(1.2f * d, arrowArm * 0.34f));
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeJoin(Paint.Join.ROUND);
+            canvas.drawLine(headerArrowX + arrowArm, headerCenterY - arrowArm * 0.85f,
+                    headerArrowX, headerCenterY, paint);
+            canvas.drawLine(headerArrowX, headerCenterY,
+                    headerArrowX + arrowArm, headerCenterY + arrowArm * 0.85f, paint);
             paint.setStyle(Paint.Style.FILL);
 
+            textPaint.setColor(textColor);
+            textPaint.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            float headerTextSize = Math.min(headerH * 0.50f, w * 0.088f);
+            textPaint.setTextSize(headerTextSize);
+            float headerTextX = headerArrowX + arrowArm + Math.max(5f * d, w * 0.04f);
+            CharSequence headerText = TextUtils.ellipsize("Driggy", textPaint,
+                    Math.max(8f * d, w - headerTextX - pad), TextUtils.TruncateAt.END);
+            Paint.FontMetrics hFm = textPaint.getFontMetrics();
+            float headerBaseline = headerCenterY - (hFm.ascent + hFm.descent) / 2f;
+            canvas.drawText(headerText, 0, headerText.length(), headerTextX, headerBaseline, textPaint);
+
+            float rowTextSize = Math.min(rowH * 0.34f, w * 0.068f);
+            float iconR = Math.min(rowH * 0.32f, 10f * d);
+            float innerPad = Math.max(5f * d, w * 0.042f);
+            float iconCenterX = pad + innerPad + iconR;
+            float labelStartX = iconCenterX + iconR + Math.max(4f * d, w * 0.032f);
+
             for (int r = 0; r < 2; r++) {
-                float top = headerH + pad + r * (rowH + rowGap);
+                float top = headerH + pad * 0.7f + r * (rowH + rowGap);
                 float centerY = top + rowH / 2f;
                 paint.setColor(cardColor);
                 rect.set(pad, top, w - pad, top + rowH);
-                canvas.drawRoundRect(rect, (m3Preview ? 13f : 4f) * d,
-                        (m3Preview ? 13f : 4f) * d, paint);
+                canvas.drawRoundRect(rect, (m3Preview ? 11f : 4f) * d,
+                        (m3Preview ? 11f : 4f) * d, paint);
 
-                float iconX = pad + (compact ? 14f : 19f) * d;
                 paint.setColor(m3Preview ? DriggyMd3.blend(cardColor, accent, 0.22f) : cardColor);
-                canvas.drawCircle(iconX, centerY, (compact ? 9f : 12f) * d, paint);
+                canvas.drawCircle(iconCenterX, centerY, iconR, paint);
                 paint.setColor(m3Preview ? accent : muted);
                 paint.setStyle(Paint.Style.STROKE);
-                paint.setStrokeWidth(1.8f * d);
+                paint.setStrokeWidth(Math.max(1.1f * d, iconR * 0.17f));
+                float g = iconR * 0.50f;
                 if (r == 0) {
-                    rect.set(iconX - 5f * d, centerY - 6f * d, iconX + 5f * d, centerY + 5f * d);
-                    canvas.drawRoundRect(rect, 2f * d, 2f * d, paint);
-                    canvas.drawLine(iconX - 2f * d, centerY, iconX, centerY + 2f * d, paint);
-                    canvas.drawLine(iconX, centerY + 2f * d, iconX + 4f * d, centerY - 3f * d, paint);
+                    rect.set(iconCenterX - g, centerY - g * 1.1f, iconCenterX + g, centerY + g * 1.0f);
+                    canvas.drawRoundRect(rect, g * 0.4f, g * 0.4f, paint);
+                    canvas.drawLine(iconCenterX - g * 0.4f, centerY, iconCenterX, centerY + g * 0.4f, paint);
+                    canvas.drawLine(iconCenterX, centerY + g * 0.4f, iconCenterX + g * 0.65f, centerY - g * 0.45f, paint);
                 } else {
-                    canvas.drawCircle(iconX, centerY, 5f * d, paint);
-                    canvas.drawLine(iconX - 5f * d, centerY, iconX + 5f * d, centerY, paint);
-                    canvas.drawLine(iconX, centerY - 5f * d, iconX, centerY + 5f * d, paint);
+                    canvas.drawCircle(iconCenterX, centerY, g, paint);
+                    canvas.drawLine(iconCenterX - g, centerY, iconCenterX + g, centerY, paint);
+                    canvas.drawLine(iconCenterX, centerY - g, iconCenterX, centerY + g, paint);
                 }
                 paint.setStyle(Paint.Style.FILL);
-                paint.setColor(textColor);
-                paint.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-                paint.setTextSize((compact ? 9f : 11f) * s);
-                canvas.drawText(r == 0 ? (compact ? "Реклама" : "Скрывать рекламу") : "Регион",
-                        pad + (compact ? 27f : 39f) * d,
-                        centerY + 4f * d, paint);
 
+                float trailLeft;
                 if (r == 0) {
-                    float switchX = w - pad - (compact ? 15f : 19f) * d;
+                    float swH = Math.min(rowH * 0.46f, 12f * d);
+                    float swW = swH * 1.85f;
+                    float swRight = w - pad - innerPad;
+                    trailLeft = swRight - swW;
                     paint.setColor(accent);
-                    float halfWidth = (compact ? 12f : 15f) * d;
-                    rect.set(switchX - halfWidth, centerY - 7f * d,
-                            switchX + halfWidth, centerY + 7f * d);
-                    canvas.drawRoundRect(rect, 7f * d, 7f * d, paint);
+                    rect.set(trailLeft, centerY - swH / 2f, swRight, centerY + swH / 2f);
+                    canvas.drawRoundRect(rect, swH / 2f, swH / 2f, paint);
                     paint.setColor(0xFFFFFFFF);
-                    canvas.drawCircle(switchX + (compact ? 5f : 7f) * d, centerY, 5f * d, paint);
+                    float thumbR = swH * 0.36f;
+                    canvas.drawCircle(swRight - swH * 0.50f, centerY, thumbR, paint);
                 } else {
                     paint.setColor(muted);
                     paint.setStyle(Paint.Style.STROKE);
-                    paint.setStrokeWidth(1.8f * d);
-                    float chevronX = w - pad - (compact ? 12f : 17f) * d;
-                    canvas.drawLine(chevronX, centerY - 5f * d,
-                            chevronX + 5f * d, centerY, paint);
-                    canvas.drawLine(chevronX + 5f * d, centerY,
-                            chevronX, centerY + 5f * d, paint);
+                    paint.setStrokeWidth(Math.max(1.2f * d, iconR * 0.18f));
+                    float chevH = Math.min(rowH * 0.22f, 4.5f * d);
+                    float chevRight = w - pad - innerPad;
+                    trailLeft = chevRight - chevH * 1.1f;
+                    canvas.drawLine(trailLeft, centerY - chevH, chevRight, centerY, paint);
+                    canvas.drawLine(chevRight, centerY, trailLeft, centerY + chevH, paint);
                     paint.setStyle(Paint.Style.FILL);
                 }
+
+                textPaint.setColor(textColor);
+                textPaint.setTextSize(rowTextSize);
+                float availW = Math.max(8f * d, trailLeft - labelStartX - innerPad * 0.5f);
+                String rawLabel = r == 0 ? "Реклама" : "Регион";
+                CharSequence rowLabel = TextUtils.ellipsize(rawLabel, textPaint, availW, TextUtils.TruncateAt.END);
+                Paint.FontMetrics rFm = textPaint.getFontMetrics();
+                float rowBaseline = centerY - (rFm.ascent + rFm.descent) / 2f;
+                canvas.drawText(rowLabel, 0, rowLabel.length(), labelStartX, rowBaseline, textPaint);
             }
         }
     }
@@ -1699,7 +1923,7 @@ final class DriggyUiTheme {
                 android.widget.Button neg = dialog.getButton(android.content.DialogInterface.BUTTON_NEGATIVE);
                 if (pos != null) {
                     pos.setText("Готово");
-                    pos.setTextColor(activeSpec.accent);
+                    pos.setTextColor(activeSpec.textAccent);
                 }
                 if (neg != null) {
                     neg.setText("Отмена");
@@ -1897,20 +2121,53 @@ final class DriggyUiTheme {
                 tvT.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
                 card.addView(tvT);
             }
-            if (message != null && !message.trim().isEmpty()) {
-                TextView tvM = new TextView(dCtx);
-                tvM.setText(message);
-                tvM.setTextColor(spec.mutedText);
-                tvM.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
-                tvM.setLineSpacing(dp(dCtx, 2), 1.0f);
-                tvM.setPadding(0, dp(dCtx, 8), 0, 0);
-                card.addView(tvM);
-            }
-            if (customBody != null) {
-                LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                bLp.topMargin = dp(dCtx, 12);
-                card.addView(customBody, bLp);
+            boolean hasBody = (message != null && !message.trim().isEmpty()) || customBody != null;
+            if (hasBody) {
+                LinearLayout bodyStack = new LinearLayout(dCtx);
+                bodyStack.setOrientation(LinearLayout.VERTICAL);
+                if (message != null && !message.trim().isEmpty()) {
+                    TextView tvM = new TextView(dCtx);
+                    tvM.setText(message);
+                    tvM.setTextColor(spec.mutedText);
+                    tvM.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+                    tvM.setLineSpacing(dp(dCtx, 2), 1.0f);
+                    tvM.setPadding(0, dp(dCtx, 8), 0, 0);
+                    if (Build.VERSION.SDK_INT >= 23) {
+                        tvM.setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE);
+                    }
+                    bodyStack.addView(tvM);
+                }
+                if (customBody != null) {
+                    if (customBody.getParent() instanceof ViewGroup) {
+                        ((ViewGroup) customBody.getParent()).removeView(customBody);
+                    }
+                    LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    bLp.topMargin = dp(dCtx, 12);
+                    bodyStack.addView(customBody, bLp);
+                }
+                int screenH = dCtx.getResources().getDisplayMetrics().heightPixels;
+                final int maxBodyH = Math.max(dp(dCtx, 180), Math.round(screenH * 0.56f));
+                ScrollView scroller = new ScrollView(dCtx) {
+                    @Override
+                    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                        int mode = MeasureSpec.getMode(heightMeasureSpec);
+                        int size = MeasureSpec.getSize(heightMeasureSpec);
+                        int capped = (mode == MeasureSpec.UNSPECIFIED || size <= 0)
+                                ? maxBodyH
+                                : Math.min(size, maxBodyH);
+                        super.onMeasure(
+                                widthMeasureSpec,
+                                MeasureSpec.makeMeasureSpec(capped, MeasureSpec.AT_MOST)
+                        );
+                    }
+                };
+                scroller.setFillViewport(false);
+                scroller.setVerticalScrollBarEnabled(false);
+                scroller.addView(bodyStack, new ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                card.addView(scroller, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             }
 
             LinearLayout bar = new LinearLayout(dCtx);
@@ -1945,6 +2202,8 @@ final class DriggyUiTheme {
             }
             card.addView(bar, barLp);
 
+            attachDialogDismissKeyboardCleanup(dialog);
+            applySelectedFont(dCtx, card);
             dialog.setContentView(card, new ViewGroup.LayoutParams(width, ViewGroup.LayoutParams.WRAP_CONTENT));
             dialog.show();
             Window w = dialog.getWindow();
@@ -2023,6 +2282,8 @@ final class DriggyUiTheme {
             root.addView(scroller, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+            attachDialogDismissKeyboardCleanup(dialog);
+            applySelectedFont(dCtx, root);
             int width = dCtx.getResources().getDisplayMetrics().widthPixels;
             dialog.setContentView(root, new ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -2372,6 +2633,189 @@ final class DriggyUiTheme {
             rect.set(0f, 0f, Math.min(w, fillW), h);
             canvas.drawRoundRect(rect, r, r, paint);
         }
+    }
+
+    static void attachDialogDismissKeyboardCleanup(final Dialog dialog) {
+        if (dialog == null) return;
+        dialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            @Override
+            public void onDismiss(DialogInterface d) {
+                DriggyMd3.hideSoftInput(dialog);
+            }
+        });
+    }
+
+    static Object registerPredictiveBack(final Activity activity, final Runnable onBack) {
+        if (activity == null || onBack == null || Build.VERSION.SDK_INT < 33) return null;
+        try {
+            android.window.OnBackInvokedCallback callback = new android.window.OnBackInvokedCallback() {
+                @Override
+                public void onBackInvoked() {
+                    onBack.run();
+                }
+            };
+            activity.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                    callback
+            );
+            return callback;
+        } catch (Throwable t) {
+            Log.w(TAG, "Не удалось зарегистрировать обратный жест", t);
+            return null;
+        }
+    }
+
+    static void unregisterPredictiveBack(final Activity activity, Object token) {
+        if (activity == null || !(token instanceof android.window.OnBackInvokedCallback)
+                || Build.VERSION.SDK_INT < 33) {
+            return;
+        }
+        try {
+            activity.getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(
+                    (android.window.OnBackInvokedCallback) token
+            );
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static final int UPDATE_BANNER_TAG_KEY = 0x44525550; // "DRUP"
+
+    static void showUpdateBanner(
+            final Activity activity,
+            final String latestVersion,
+            final String releaseUrl,
+            final View.OnClickListener onOpenClick,
+            final View.OnClickListener onLaterClick
+    ) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    View contentView = activity.findViewById(android.R.id.content);
+                    if (!(contentView instanceof FrameLayout)) return;
+                    final FrameLayout hostFrame = (FrameLayout) contentView;
+                    for (int i = hostFrame.getChildCount() - 1; i >= 0; i--) {
+                        View c = hostFrame.getChildAt(i);
+                        if (Integer.valueOf(UPDATE_BANNER_TAG_KEY).equals(c.getTag())) {
+                            hostFrame.removeViewAt(i);
+                        }
+                    }
+
+                    Spec spec = resolve(activity);
+                    final LinearLayout banner = new LinearLayout(activity);
+                    banner.setTag(Integer.valueOf(UPDATE_BANNER_TAG_KEY));
+                    banner.setOrientation(LinearLayout.VERTICAL);
+                    banner.setPadding(dp(activity, 14), dp(activity, 12), dp(activity, 14), dp(activity, 10));
+                    banner.setElevation(dp(activity, 10));
+
+                    GradientDrawable bg = new GradientDrawable();
+                    bg.setColor(spec.standard ? spec.card : spec.palette.surfaceContainerHigh);
+                    bg.setCornerRadius(dp(activity, spec.standard ? 12 : 20));
+                    bg.setStroke(Math.max(1, dp(activity, 1)), spec.stroke);
+                    banner.setBackground(bg);
+
+                    LinearLayout topRow = new LinearLayout(activity);
+                    topRow.setOrientation(LinearLayout.HORIZONTAL);
+                    topRow.setGravity(Gravity.CENTER_VERTICAL);
+
+                    View badge = makeIconBadge(
+                            activity,
+                            spec,
+                            IconKind.REFRESH,
+                            spec.standard ? Color.TRANSPARENT : spec.primaryContainer,
+                            spec.standard ? spec.textAccent : spec.onPrimaryContainer,
+                            spec.standard ? 22 : 34
+                    );
+                    LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                            dp(activity, spec.standard ? 22 : 34), dp(activity, spec.standard ? 22 : 34));
+                    bLp.rightMargin = dp(activity, 10);
+                    topRow.addView(badge, bLp);
+
+                    LinearLayout texts = new LinearLayout(activity);
+                    texts.setOrientation(LinearLayout.VERTICAL);
+
+                    TextView tvTitle = new TextView(activity);
+                    tvTitle.setText("Доступно обновление Driggy " + latestVersion);
+                    tvTitle.setTextColor(spec.text);
+                    tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+                    tvTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+                    texts.addView(tvTitle);
+
+                    TextView tvUrl = new TextView(activity);
+                    tvUrl.setText(releaseUrl != null ? releaseUrl : UpdateChecker.repositoryHtmlUrl());
+                    tvUrl.setTextColor(spec.mutedText);
+                    tvUrl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+                    tvUrl.setSingleLine(true);
+                    tvUrl.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+                    texts.addView(tvUrl);
+
+                    topRow.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                    banner.addView(topRow);
+
+                    LinearLayout actions = new LinearLayout(activity);
+                    actions.setOrientation(LinearLayout.HORIZONTAL);
+                    actions.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+                    LinearLayout.LayoutParams actLp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    actLp.topMargin = dp(activity, 6);
+
+                    final Runnable dismissBanner = new Runnable() {
+                        @Override
+                        public void run() {
+                            if (banner.getParent() != hostFrame) return;
+                            banner.animate().alpha(0f).translationY(dp(activity, 24)).setDuration(150L)
+                                    .withEndAction(new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            if (banner.getParent() == hostFrame) {
+                                                hostFrame.removeView(banner);
+                                            }
+                                        }
+                                    }).start();
+                        }
+                    };
+
+                    TextView laterBtn = makeTextButton(activity, spec, "Позже", new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            dismissBanner.run();
+                            if (onLaterClick != null) onLaterClick.onClick(v);
+                        }
+                    });
+                    TextView openBtn = makePrimaryButton(activity, spec, "Открыть", new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            dismissBanner.run();
+                            if (onOpenClick != null) onOpenClick.onClick(v);
+                        }
+                    });
+                    LinearLayout.LayoutParams openLp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    openLp.leftMargin = dp(activity, 8);
+                    actions.addView(laterBtn);
+                    actions.addView(openBtn, openLp);
+                    banner.addView(actions, actLp);
+
+                    FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                            Math.min(activity.getResources().getDisplayMetrics().widthPixels - dp(activity, 24),
+                                    dp(activity, 520)),
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                    );
+                    lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+                    int bottomInset = dp(activity, 68) + DriggyMd3.resolveBottomOverlayInset(activity, hostFrame);
+                    lp.setMargins(dp(activity, 12), 0, dp(activity, 12), bottomInset);
+                    banner.setAlpha(0f);
+                    banner.setTranslationY(dp(activity, 28));
+                    applySelectedFont(activity, banner);
+                    hostFrame.addView(banner, lp);
+                    banner.animate().alpha(1f).translationY(0f).setDuration(220L)
+                            .setInterpolator(new DecelerateInterpolator()).start();
+                } catch (Throwable t) {
+                    Log.w(TAG, "Не удалось показать баннер обновления", t);
+                }
+            }
+        });
     }
 
     static Activity findActivity(Context ctx) {

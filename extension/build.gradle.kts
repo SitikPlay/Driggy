@@ -48,10 +48,21 @@ val stubs by sourceSets.creating {
 dependencies {
     compileOnly(files(androidJarFile))
     compileOnly(stubs.output)
+    testImplementation("org.json:json:20240303")
     testImplementation(files(androidJarFile))
     testImplementation(stubs.output)
     testImplementation("junit:junit:4.13.2")
     r8Tool("com.android.tools:r8:8.7.18")
+}
+
+tasks.withType<Test>().configureEach {
+    doFirst {
+        // Put org.json and compiled test/stub classes ahead of android.jar so real JSONObject/test stubs shadow SDK stubs.
+        val orgJson = classpath.files.filter { it.name.contains("json") }
+        val nonAndroid = classpath.files.filter { !it.name.contains("android.jar") && !it.name.contains("json") }
+        val androidOnly = classpath.files.filter { it.name.contains("android.jar") }
+        classpath = files(orgJson + nonAndroid + androidOnly)
+    }
 }
 
 val dexOutputDir = layout.buildDirectory.dir("generated-dex")

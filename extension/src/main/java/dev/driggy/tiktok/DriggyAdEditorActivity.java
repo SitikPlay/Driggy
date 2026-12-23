@@ -66,6 +66,7 @@ public final class DriggyAdEditorActivity extends Activity {
     private static final long MIN_SELECTION_MS = 1_000L;
 
     private DriggyUiTheme.Spec spec;
+    private Object backCallbackToken;
     private String aid = "";
     private String authorUid = "";
     private long totalDurationMs = 15_000L;
@@ -167,7 +168,22 @@ public final class DriggyAdEditorActivity extends Activity {
                 ArrayList<String> urls = intent.getStringArrayListExtra(EXTRA_VIDEO_URLS);
                 if (urls != null) videoUrls = urls;
             }
-            endMs = Math.min(totalDurationMs, Math.max(MIN_SELECTION_MS, 10_000L));
+            if (savedInstanceState != null) {
+                startMs = Math.max(0L, Math.min(totalDurationMs - MIN_SELECTION_MS, savedInstanceState.getLong("start_ms", 0L)));
+                endMs = Math.min(totalDurationMs, Math.max(startMs + MIN_SELECTION_MS,
+                        savedInstanceState.getLong("end_ms", Math.min(totalDurationMs, 10_000L))));
+                currentMs = Math.max(0L, Math.min(totalDurationMs, savedInstanceState.getLong("current_ms", startMs)));
+                loopSegment = savedInstanceState.getBoolean("loop_segment", true);
+                muted = savedInstanceState.getBoolean("muted", false);
+            } else {
+                endMs = Math.min(totalDurationMs, Math.max(MIN_SELECTION_MS, 10_000L));
+            }
+            backCallbackToken = DriggyUiTheme.registerPredictiveBack(this, new Runnable() {
+                @Override
+                public void run() {
+                    finishWithTransition();
+                }
+            });
 
             LinearLayout root = new LinearLayout(this);
             root.setOrientation(LinearLayout.VERTICAL);
@@ -193,6 +209,7 @@ public final class DriggyAdEditorActivity extends Activity {
             root.addView(scroller, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
+            DriggyUiTheme.applySelectedFont(this, root);
             setContentView(root);
 
             refreshTimeLabels();
@@ -216,7 +233,30 @@ public final class DriggyAdEditorActivity extends Activity {
     }
 
     @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putLong("start_ms", startMs);
+        outState.putLong("end_ms", endMs);
+        outState.putLong("current_ms", currentMs);
+        outState.putBoolean("loop_segment", loopSegment);
+        outState.putBoolean("muted", muted);
+    }
+
+    @Override
+    public void onBackPressed() {
+        finishWithTransition();
+    }
+
+    private void finishWithTransition() {
+        pausePlayback();
+        finish();
+        overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out);
+    }
+
+    @Override
     protected void onDestroy() {
+        DriggyUiTheme.unregisterPredictiveBack(this, backCallbackToken);
+        backCallbackToken = null;
         destroyed = true;
         uiHandler.removeCallbacksAndMessages(null);
         releaseMediaPlayer();
@@ -255,7 +295,7 @@ public final class DriggyAdEditorActivity extends Activity {
         backWrap.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                finish();
+                finishWithTransition();
             }
         });
         bar.addView(backWrap, new LinearLayout.LayoutParams(dp(48), dp(48)));

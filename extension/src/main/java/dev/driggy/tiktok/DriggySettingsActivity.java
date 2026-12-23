@@ -12,6 +12,7 @@ import android.app.Dialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
+import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -21,23 +22,34 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.OpenableColumns;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.Layout;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.util.Log;
+import android.util.SparseIntArray;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Date;
 import java.util.Enumeration;
 import java.util.List;
 import java.util.Locale;
@@ -52,6 +64,9 @@ public final class DriggySettingsActivity extends Activity {
     private static final String TAG = "DriggyUI";
     private static final int REQ_REGION_PICK = 4102;
     private static final int REQ_ONBOARDING = 4103;
+    private static final int REQ_BACKUP_EXPORT = 4104;
+    private static final int REQ_BACKUP_IMPORT = 4105;
+    private static final int REQ_FONT_IMPORT = 4106;
 
     private static final int PAGE_HOME = 0;
     private static final int PAGE_GENERAL = 1;
@@ -64,18 +79,28 @@ public final class DriggySettingsActivity extends Activity {
     private static final int PAGE_PROFILE = 8;
     private static final int PAGE_PRIVACY_DATA = 9;
     private static final int PAGE_ADMIN = 10;
+    private static final int PAGE_THEME_PREVIEW = 11;
+    private static final int PAGE_FONTS = 12;
 
-    private static final String DRIGGY_VERSION = "1.0";
+    private static final int HIGHLIGHT_TAG_KEY = 0x4452484C; // "DRHL"
+
+    private static final String DRIGGY_VERSION = DriggyConfig.DRIGGY_RELEASE_VERSION;
 
     private DriggyUiTheme.Spec spec;
     private int currentPage = PAGE_HOME;
     private ScrollView activeScrollView;
+    private final SparseIntArray pageScrollY = new SparseIntArray();
+    private Object backCallbackToken;
     private String searchQuery = "";
     private String highlightedSettingId = "";
     private int navigationDirection;
+    private int previewCandidateThemeMode = DriggyConfig.THEME_BASE;
+    private int previewScreenTab = 0;
 
     private String pausedRegionIso = "";
     private int pausedAccentColor = 0;
+    private String pausedFontPreset = DriggyConfig.FONT_STANDARD;
+    private String pausedCustomFontPath = "";
     private boolean profileSyncAttempted;
 
     // Состояние админ-панели
@@ -110,12 +135,35 @@ public final class DriggySettingsActivity extends Activity {
                     : android.R.style.Theme_Material_Light_NoActionBar);
             super.onCreate(savedInstanceState);
 
-            currentPage = resolveInitialPage(getIntent());
+            if (savedInstanceState != null) {
+                currentPage = savedInstanceState.getInt("current_page", resolveInitialPage(getIntent()));
+                if (currentPage == PAGE_ADMIN && !BadgeHook.isCurrentUserAdmin()) {
+                    currentPage = PAGE_HOME;
+                }
+                searchQuery = savedInstanceState.getString("search_query", "");
+                highlightedSettingId = savedInstanceState.getString("highlight_id", "");
+                previewCandidateThemeMode = savedInstanceState.getInt("preview_theme_mode", DriggyConfig.THEME_BASE);
+                previewScreenTab = savedInstanceState.getInt("preview_screen_tab", 0);
+                adminSearchInputText = savedInstanceState.getString("admin_search_input", "");
+                adminTargetUid = savedInstanceState.getString("admin_target_uid", "");
+                int restoredScroll = savedInstanceState.getInt("current_scroll_y", 0);
+                if (restoredScroll > 0) pageScrollY.put(currentPage, restoredScroll);
+            } else {
+                currentPage = resolveInitialPage(getIntent());
+            }
             pausedRegionIso = DriggyConfig.regionIso();
             pausedAccentColor = AccentHook.colour();
+            pausedFontPreset = DriggyConfig.fontPreset();
+            pausedCustomFontPath = DriggyConfig.customFontPath();
             BadgeHook.preload(this);
             DriggyUiTheme.addThemeListener(themeObserver);
-            rebuildScreen(false);
+            backCallbackToken = DriggyUiTheme.registerPredictiveBack(this, new Runnable() {
+                @Override
+                public void run() {
+                    handleBackPressedAction();
+                }
+            });
+            rebuildScreen(savedInstanceState != null);
         } catch (Throwable t) {
             Log.e(TAG, "Ошибка запуска настроек Driggy", t);
             try {
@@ -126,7 +174,22 @@ public final class DriggySettingsActivity extends Activity {
     }
 
     @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putInt("current_page", currentPage);
+        outState.putString("search_query", searchQuery != null ? searchQuery : "");
+        outState.putString("highlight_id", highlightedSettingId != null ? highlightedSettingId : "");
+        outState.putInt("preview_theme_mode", previewCandidateThemeMode);
+        outState.putInt("preview_screen_tab", previewScreenTab);
+        outState.putString("admin_search_input", adminSearchInputText != null ? adminSearchInputText : "");
+        outState.putString("admin_target_uid", adminTargetUid != null ? adminTargetUid : "");
+        outState.putInt("current_scroll_y", activeScrollView != null ? activeScrollView.getScrollY() : 0);
+    }
+
+    @Override
     protected void onDestroy() {
+        DriggyUiTheme.unregisterPredictiveBack(this, backCallbackToken);
+        backCallbackToken = null;
         DriggyUiTheme.removeThemeListener(themeObserver);
         super.onDestroy();
     }
@@ -136,15 +199,25 @@ public final class DriggySettingsActivity extends Activity {
         super.onPause();
         pausedRegionIso = DriggyConfig.regionIso();
         pausedAccentColor = AccentHook.colour();
+        pausedFontPreset = DriggyConfig.fontPreset();
+        pausedCustomFontPath = DriggyConfig.customFontPath();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         if (!pausedRegionIso.equals(DriggyConfig.regionIso())
-                || pausedAccentColor != AccentHook.colour()) {
+                || pausedAccentColor != AccentHook.colour()
+                || !pausedFontPreset.equals(DriggyConfig.fontPreset())
+                || !pausedCustomFontPath.equals(DriggyConfig.customFontPath())) {
             rebuildScreen(true);
         }
+        String fontNotice = DriggyFontManager.consumeFallbackNotice();
+        if (!fontNotice.isEmpty()) {
+            DriggyUiTheme.showSnackbar(this, fontNotice);
+        }
+        DriggyChangelog.maybeShowAfterUpdate(this);
+        DriggyUndoManager.attachToActivityIfActive(this);
     }
 
     @Override
@@ -161,11 +234,22 @@ public final class DriggySettingsActivity extends Activity {
             rebuildScreen(false);
         } else if (requestCode == REQ_ONBOARDING) {
             rebuildScreen(false);
+        } else if (requestCode == REQ_BACKUP_EXPORT && resultCode == RESULT_OK && data != null) {
+            handleBackupExportUri(data.getData());
+        } else if (requestCode == REQ_BACKUP_IMPORT && resultCode == RESULT_OK && data != null) {
+            handleBackupImportUri(data.getData());
+        } else if (requestCode == REQ_FONT_IMPORT && resultCode == RESULT_OK && data != null) {
+            handleFontImportUri(data.getData());
         }
     }
 
     @Override
     public void onBackPressed() {
+        handleBackPressedAction();
+    }
+
+    private void handleBackPressedAction() {
+        DriggyMd3.hideSoftInput(getWindow() != null ? getWindow().getDecorView() : null);
         if (currentPage == PAGE_PROFILE) {
             navigationDirection = -1;
             navigateTo(PAGE_GENERAL, "");
@@ -174,6 +258,11 @@ public final class DriggySettingsActivity extends Activity {
         if (currentPage == PAGE_PRIVACY_DATA) {
             navigationDirection = -1;
             navigateTo(PAGE_ABOUT, "");
+            return;
+        }
+        if (currentPage == PAGE_THEME_PREVIEW || currentPage == PAGE_FONTS) {
+            navigationDirection = -1;
+            navigateTo(PAGE_APPEARANCE, "");
             return;
         }
         if (currentPage != PAGE_HOME) {
@@ -186,7 +275,7 @@ public final class DriggySettingsActivity extends Activity {
             rebuildScreen(false);
             return;
         }
-        super.onBackPressed();
+        finish();
     }
 
     private int resolveInitialPage(Intent intent) {
@@ -199,6 +288,7 @@ public final class DriggySettingsActivity extends Activity {
         if ("feed".equals(p)) return PAGE_FEED;
         if ("streaks".equals(p)) return PAGE_STREAKS;
         if ("appearance".equals(p)) return PAGE_APPEARANCE;
+        if ("fonts".equals(p)) return PAGE_FONTS;
         if ("extra".equals(p)) return PAGE_EXTRA;
         if ("about".equals(p)) return PAGE_ABOUT;
         if ("profile".equals(p)) return PAGE_PROFILE;
@@ -208,18 +298,28 @@ public final class DriggySettingsActivity extends Activity {
     }
 
     private void navigateTo(int targetPage, String highlightId) {
+        DriggyMd3.hideSoftInput(getWindow() != null ? getWindow().getDecorView() : null);
+        if (activeScrollView != null) {
+            pageScrollY.put(currentPage, activeScrollView.getScrollY());
+        }
         if (targetPage == PAGE_ADMIN && !BadgeHook.isCurrentUserAdmin()) {
             targetPage = PAGE_HOME;
         }
         if (targetPage != currentPage && navigationDirection == 0) navigationDirection = 1;
         currentPage = targetPage;
         highlightedSettingId = highlightId != null ? highlightId : "";
-        rebuildScreen(false);
+        rebuildScreen(navigationDirection < 0);
     }
 
     private void rebuildScreen(boolean preserveScroll) {
-        int scrollY = (preserveScroll && activeScrollView != null) ? activeScrollView.getScrollY() : 0;
-        spec = DriggyUiTheme.resolve(this);
+        int scrollY = preserveScroll
+                ? (navigationDirection < 0
+                        ? pageScrollY.get(currentPage, 0)
+                        : (activeScrollView != null ? activeScrollView.getScrollY() : pageScrollY.get(currentPage, 0)))
+                : 0;
+        spec = (currentPage == PAGE_THEME_PREVIEW)
+                ? DriggyUiTheme.resolveForPreview(this, previewCandidateThemeMode)
+                : DriggyUiTheme.resolve(this);
         DriggyUiTheme.configureSystemBars(this, spec);
 
         LinearLayout content = new LinearLayout(this);
@@ -289,6 +389,12 @@ public final class DriggySettingsActivity extends Activity {
             case PAGE_APPEARANCE:
                 renderAppearancePage(content);
                 break;
+            case PAGE_THEME_PREVIEW:
+                renderThemePreviewPage(content);
+                break;
+            case PAGE_FONTS:
+                renderFontsPage(content);
+                break;
             case PAGE_EXTRA:
                 renderExtraPage(content);
                 break;
@@ -340,6 +446,11 @@ public final class DriggySettingsActivity extends Activity {
         if (direction != 0) {
             root.animate().alpha(1f).translationX(0f).setDuration(230L).start();
         }
+        String pendingFontNotice = DriggyFontManager.consumeFallbackNotice();
+        if (!pendingFontNotice.isEmpty()) {
+            DriggyUiTheme.showSnackbar(this, pendingFontNotice);
+        }
+        DriggyUndoManager.attachToActivityIfActive(this);
     }
 
     private String titleForPage(int page) {
@@ -349,6 +460,11 @@ public final class DriggySettingsActivity extends Activity {
             case PAGE_FEED: return "Лента и фильтры";
             case PAGE_STREAKS: return "Огоньки";
             case PAGE_APPEARANCE: return "Оформление";
+            case PAGE_THEME_PREVIEW:
+                return previewCandidateThemeMode == DriggyConfig.THEME_MATERIAL_YOU
+                        ? "Предпросмотр: Material You"
+                        : "Предпросмотр: Стандартная";
+            case PAGE_FONTS: return "Шрифт интерфейса";
             case PAGE_EXTRA: return "Дополнительно";
             case PAGE_ABOUT: return "О Driggy";
             case PAGE_PROFILE: return "Профиль и значки";
@@ -398,28 +514,25 @@ public final class DriggySettingsActivity extends Activity {
             return;
         }
 
-        List<SearchEntry> all = buildSearchIndex();
+        List<SearchEntry> matches = filterSearchEntries(buildSearchIndex(), searchQuery);
         List<View> rows = new ArrayList<View>();
-        for (final SearchEntry entry : all) {
-            String hay = (entry.title + " " + entry.subtitle + " " + entry.pageName).toLowerCase(Locale.ROOT);
-            if (hay.contains(q)) {
-                rows.add(DriggyUiTheme.makeNavRow(
-                        this,
-                        spec,
-                        entry.icon,
-                        entry.title,
-                        entry.pageName + " • " + entry.subtitle,
-                        null,
-                        null,
-                        false,
-                        new View.OnClickListener() {
-                            @Override
-                            public void onClick(View v) {
-                                navigateTo(entry.page, entry.highlightId);
-                            }
+        for (final SearchEntry entry : matches) {
+            rows.add(DriggyUiTheme.makeNavRow(
+                    this,
+                    spec,
+                    entry.icon,
+                    entry.title,
+                    entry.pageName + " • " + entry.subtitle,
+                    null,
+                    null,
+                    false,
+                    new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            navigateTo(entry.page, entry.highlightId);
                         }
-                ));
-            }
+                    }
+            ));
         }
 
         searchResultsContainer.addView(DriggyUiTheme.makeSectionHeader(
@@ -451,6 +564,7 @@ public final class DriggySettingsActivity extends Activity {
                     public void onChanged(boolean checked) {
                         DriggyConfig.setBool(DriggyConfig.KEY_HIDE_ADS, checked);
                         PlayerHook.resetSkipGuards();
+                        if (DriggyConfig.isFavoriteSetting("hide_ads")) rebuildScreen(true);
                     }
                 }
         ));
@@ -469,6 +583,7 @@ public final class DriggySettingsActivity extends Activity {
                     @Override
                     public void onChanged(boolean checked) {
                         DriggyConfig.setBool(DriggyConfig.KEY_NO_WATERMARK, checked);
+                        if (DriggyConfig.isFavoriteSetting("no_watermark")) rebuildScreen(true);
                     }
                 }
         ));
@@ -487,6 +602,7 @@ public final class DriggySettingsActivity extends Activity {
                     @Override
                     public void onChanged(boolean checked) {
                         DriggyConfig.setBool(DriggyConfig.KEY_SPEED_LOCK, checked);
+                        if (DriggyConfig.isFavoriteSetting("speed_lock")) rebuildScreen(true);
                     }
                 }
         ));
@@ -505,6 +621,7 @@ public final class DriggySettingsActivity extends Activity {
                     @Override
                     public void onChanged(boolean checked) {
                         DriggyConfig.setBool(DriggyConfig.KEY_HIDE_LIVE, checked);
+                        if (DriggyConfig.isFavoriteSetting("hide_live_btn")) rebuildScreen(true);
                     }
                 }
         ));
@@ -564,6 +681,8 @@ public final class DriggySettingsActivity extends Activity {
                 }
         ));
         DriggyUiTheme.addGroupedRows(this, spec, parent, quickRows);
+
+        renderFavoritesSection(parent);
 
         parent.addView(DriggyUiTheme.makeSectionHeader(this, spec, "Разделы"));
         List<View> navRows = new ArrayList<View>();
@@ -651,6 +770,26 @@ public final class DriggySettingsActivity extends Activity {
         }
 
         DriggyUiTheme.addGroupedRows(this, spec, parent, navRows);
+
+        if (DriggyConfig.favoriteSettingIds().isEmpty()) {
+            parent.addView(DriggyUiTheme.makePageLead(
+                    this, spec, "Совет: удерживайте любую настройку в разделах, чтобы закрепить её в «Избранном» на главном экране."));
+        }
+    }
+
+    private void renderFavoritesSection(LinearLayout parent) {
+        List<String> favIds = DriggyConfig.favoriteSettingIds();
+        if (favIds.isEmpty()) return;
+        List<View> favRows = new ArrayList<View>();
+        for (String id : favIds) {
+            View row = buildFavoriteRowById(id);
+            if (row != null) {
+                favRows.add(row);
+            }
+        }
+        if (favRows.isEmpty()) return;
+        parent.addView(DriggyUiTheme.makeSectionHeader(this, spec, "Избранное"));
+        DriggyUiTheme.addGroupedRows(this, spec, parent, favRows);
     }
 
     // ------------------- Подэкран «Основное»
@@ -674,7 +813,7 @@ public final class DriggySettingsActivity extends Activity {
         }
 
         List<View> rows = new ArrayList<View>();
-        rows.add(DriggyUiTheme.makeNavRow(
+        View regionRow = DriggyUiTheme.makeNavRow(
                 this,
                 spec,
                 DriggyUiTheme.IconKind.GLOBE,
@@ -691,9 +830,11 @@ public final class DriggySettingsActivity extends Activity {
                                 REQ_REGION_PICK);
                     }
                 }
-        ));
+        );
+        attachFav(regionRow, "Регион", "region", false);
+        rows.add(regionRow);
 
-        rows.add(DriggyUiTheme.makeNavRow(
+        View profileRow = DriggyUiTheme.makeNavRow(
                 this,
                 spec,
                 DriggyUiTheme.IconKind.STAR,
@@ -708,9 +849,11 @@ public final class DriggySettingsActivity extends Activity {
                         navigateTo(PAGE_PROFILE, "");
                     }
                 }
-        ));
+        );
+        attachFav(profileRow, "Профиль и значки", "profile", false);
+        rows.add(profileRow);
 
-        rows.add(DriggyUiTheme.makeActionRow(
+        View uidRow = DriggyUiTheme.makeActionRow(
                 this,
                 spec,
                 DriggyUiTheme.IconKind.UID,
@@ -726,8 +869,218 @@ public final class DriggySettingsActivity extends Activity {
                         openAccountNumberSheet();
                     }
                 }
-        ));
+        );
+        attachFav(uidRow, "Посмотреть номер аккаунта", "uid_finder", false);
+        rows.add(uidRow);
         DriggyUiTheme.addGroupedRows(this, spec, parent, rows);
+
+        parent.addView(DriggyUiTheme.makeSectionHeader(this, spec, "Резервная копия"));
+        List<View> backupRows = new ArrayList<View>();
+        View exportRow = DriggyUiTheme.makeActionRow(
+                this,
+                spec,
+                DriggyUiTheme.IconKind.DOWNLOAD,
+                "Экспорт настроек",
+                "Покажет состав копии и сохранит тему, регион, шрифт и фильтры в локальный файл",
+                "Сохранить",
+                false,
+                null,
+                isHighlighted("backup_export"),
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        showBackupExportCompositionDialog();
+                    }
+                }
+        );
+        attachFav(exportRow, "Экспорт настроек", "backup_export", false);
+        backupRows.add(exportRow);
+        View importRow = DriggyUiTheme.makeActionRow(
+                this,
+                spec,
+                DriggyUiTheme.IconKind.REFRESH,
+                "Импорт настроек",
+                "Перед восстановлением покажет дату создания, версию и список изменений",
+                "Выбрать",
+                false,
+                null,
+                isHighlighted("backup_import"),
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        launchBackupImportPicker();
+                    }
+                }
+        );
+        attachFav(importRow, "Импорт настроек", "backup_import", false);
+        backupRows.add(importRow);
+        DriggyUiTheme.addGroupedRows(this, spec, parent, backupRows);
+
+        parent.addView(DriggyUiTheme.makeSectionHeader(this, spec, "Сброс настроек"));
+        List<View> resetRows = new ArrayList<View>();
+        resetRows.add(DriggyUiTheme.makeActionRow(
+                this,
+                spec,
+                DriggyUiTheme.IconKind.DELETE,
+                "Сбросить все настройки",
+                "Возвращает все разделы, регион и избранное к исходным значениям. Значки, огоньки и согласия сохранятся.",
+                "Сбросить",
+                true,
+                null,
+                isHighlighted("reset_all"),
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        confirmAndResetSection(DriggySettingsResetter.SECTION_ALL);
+                    }
+                }
+        ));
+        DriggyUiTheme.addGroupedRows(this, spec, parent, resetRows);
+    }
+
+    private void showBackupExportCompositionDialog() {
+        String composition = DriggyBackupManager.buildExportCompositionSummary(this);
+        DriggyUiTheme.showDialog(
+                this,
+                spec,
+                DriggyUiTheme.makeIconBadge(this, spec, DriggyUiTheme.IconKind.DOWNLOAD,
+                        spec.primaryContainer, spec.onPrimaryContainer, 42),
+                "Состав резервной копии",
+                composition,
+                null,
+                "Сохранить в файл",
+                new DriggyUiTheme.DialogAction() {
+                    @Override
+                    public boolean onClick(Dialog dialog) {
+                        launchBackupExportPicker();
+                        return true;
+                    }
+                },
+                "Отмена",
+                null
+        );
+    }
+
+    private void launchBackupExportPicker() {
+        try {
+            String dateStr = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date());
+            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("application/json");
+            intent.putExtra(Intent.EXTRA_TITLE, "driggy-settings-" + dateStr + ".json");
+            startActivityForResult(intent, REQ_BACKUP_EXPORT);
+        } catch (Throwable t) {
+            DriggyUiTheme.showSnackbar(this, "Не удалось открыть выбор папки для сохранения");
+        }
+    }
+
+    private void launchBackupImportPicker() {
+        try {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+            intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/json", "text/plain"});
+            startActivityForResult(intent, REQ_BACKUP_IMPORT);
+        } catch (Throwable t) {
+            DriggyUiTheme.showSnackbar(this, "Не удалось открыть выбор файла");
+        }
+    }
+
+    private void handleBackupExportUri(Uri uri) {
+        if (uri == null) return;
+        try {
+            String json = DriggyBackupManager.exportToJson(this);
+            try (OutputStream os = getContentResolver().openOutputStream(uri, "wt")) {
+                if (os == null) {
+                    DriggyUiTheme.showSnackbar(this, "Не удалось записать файл резервной копии");
+                    return;
+                }
+                os.write(json.getBytes(StandardCharsets.UTF_8));
+                os.flush();
+            }
+            DriggyUiTheme.showSnackbar(this, "Резервная копия настроек сохранена");
+        } catch (Throwable t) {
+            Log.w(TAG, "Ошибка экспорта резервной копии", t);
+            DriggyUiTheme.showSnackbar(this, "Не удалось сохранить резервную копию");
+        }
+    }
+
+    private void handleBackupImportUri(Uri uri) {
+        if (uri == null) return;
+        try {
+            String rawJson;
+            try (InputStream is = getContentResolver().openInputStream(uri)) {
+                if (is == null) {
+                    DriggyUiTheme.showSnackbar(this, "Не удалось открыть выбранный файл");
+                    return;
+                }
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                int total = 0;
+                int n;
+                while ((n = is.read(buf)) > 0) {
+                    total += n;
+                    if (total > DriggyBackupManager.MAX_BACKUP_BYTES) {
+                        DriggyUiTheme.showDialog(
+                                this, spec, null,
+                                "Некорректная копия",
+                                "Файл слишком большой для резервной копии настроек Driggy.",
+                                null, "Понятно", null, null, null);
+                        return;
+                    }
+                    bos.write(buf, 0, n);
+                }
+                rawJson = new String(bos.toByteArray(), StandardCharsets.UTF_8);
+            }
+            final DriggyBackupManager.ParseResult parsed = DriggyBackupManager.parseAndValidate(rawJson);
+            if (!parsed.ok || parsed.data == null) {
+                DriggyUiTheme.showDialog(
+                        this,
+                        spec,
+                        null,
+                        "Не удалось прочитать копию",
+                        !parsed.errorMessage.isEmpty()
+                                ? parsed.errorMessage
+                                : "Файл резервной копии повреждён или не подходит.",
+                        null,
+                        "Понятно",
+                        null,
+                        null,
+                        null
+                );
+                return;
+            }
+            String preview = DriggyBackupManager.buildImportPreviewSummary(this, parsed.data);
+            DriggyUiTheme.showDialog(
+                    this,
+                    spec,
+                    DriggyUiTheme.makeIconBadge(this, spec, DriggyUiTheme.IconKind.REFRESH,
+                            spec.primaryContainer, spec.onPrimaryContainer, 42),
+                    "Восстановить настройки?",
+                    preview,
+                    null,
+                    "Восстановить",
+                    new DriggyUiTheme.DialogAction() {
+                        @Override
+                        public boolean onClick(Dialog dialog) {
+                            boolean ok = DriggyBackupManager.applyBackupAndRefreshRuntime(
+                                    DriggySettingsActivity.this, parsed.data);
+                            if (ok) {
+                                DriggyUiTheme.showSnackbar(DriggySettingsActivity.this, "Настройки восстановлены");
+                                rebuildScreen(false);
+                            } else {
+                                DriggyUiTheme.showSnackbar(DriggySettingsActivity.this, "Не удалось применить копию");
+                            }
+                            return true;
+                        }
+                    },
+                    "Отмена",
+                    null
+            );
+        } catch (Throwable t) {
+            Log.w(TAG, "Ошибка импорта резервной копии", t);
+            DriggyUiTheme.showSnackbar(this, "Не удалось прочитать выбранный файл");
+        }
     }
 
     // ------------------- Подэкран «Скачивание и плеер»
@@ -774,8 +1127,10 @@ public final class DriggySettingsActivity extends Activity {
         // Чувствительность отмены ускорения свайпом вниз (Меньше / Средне / Больше)
         LinearLayout cancelCard = DriggyUiTheme.makeCard(this, spec, 16, 14);
         if (isHighlighted("speed_cancel")) {
+            cancelCard.setTag(HIGHLIGHT_TAG_KEY, Boolean.TRUE);
             cancelCard.setBackground(DriggyUiTheme.makeGroupedRowBackground(this, spec, 0, 1, true));
         }
+        attachFav(cancelCard, "Чувствительность отмены", "speed_cancel", false);
         TextView csTitle = new TextView(this);
         csTitle.setText("Чувствительность отмены");
         csTitle.setTextColor(spec.text);
@@ -872,6 +1227,14 @@ public final class DriggySettingsActivity extends Activity {
                 "pause_search"
         ));
         DriggyUiTheme.addGroupedRows(this, spec, parent, morePl);
+
+        addSectionResetBlock(
+                parent,
+                "Сбросить скачивание и плеер",
+                "Вернёт стандартные параметры загрузки и ускорения",
+                "reset_playback",
+                DriggySettingsResetter.SECTION_PLAYBACK
+        );
     }
 
     // ------------------- Подэкран «Лента и фильтры»
@@ -880,9 +1243,9 @@ public final class DriggySettingsActivity extends Activity {
         parent.addView(DriggyUiTheme.makePageLead(
                 this, spec, "Убирайте рекламу, прямые эфиры и ненужные категории из ленты рекомендаций."));
 
-        parent.addView(DriggyUiTheme.makeSectionHeader(this, spec, "Фильтр роликов"));
-        List<View> feedRows = new ArrayList<View>();
-        feedRows.add(boolToggle(
+        parent.addView(DriggyUiTheme.makeSectionHeader(this, spec, "Реклама, эфиры и магазин"));
+        List<View> feedAdRows = new ArrayList<View>();
+        feedAdRows.add(boolToggle(
                 DriggyUiTheme.IconKind.SHIELD,
                 DriggyConfig.KEY_HIDE_ADS,
                 true,
@@ -891,7 +1254,7 @@ public final class DriggySettingsActivity extends Activity {
                 unavailableIfPatchBroken("feed-filter"),
                 "hide_ads"
         ));
-        feedRows.add(boolToggle(
+        feedAdRows.add(boolToggle(
                 DriggyUiTheme.IconKind.EYE_OFF,
                 DriggyConfig.KEY_HIDE_AI_CONTENT,
                 false,
@@ -900,7 +1263,7 @@ public final class DriggySettingsActivity extends Activity {
                 unavailableIfPatchBroken("feed-filter"),
                 "hide_ai"
         ));
-        feedRows.add(boolToggle(
+        feedAdRows.add(boolToggle(
                 DriggyUiTheme.IconKind.LIVE,
                 DriggyConfig.KEY_HIDE_LIVE,
                 false,
@@ -909,7 +1272,7 @@ public final class DriggySettingsActivity extends Activity {
                 unavailableIfPatchBroken("feed-filter"),
                 "hide_live_btn"
         ));
-        feedRows.add(boolToggle(
+        feedAdRows.add(boolToggle(
                 DriggyUiTheme.IconKind.LIVE,
                 DriggyConfig.KEY_HIDE_TOP_LIVE,
                 false,
@@ -918,43 +1281,7 @@ public final class DriggySettingsActivity extends Activity {
                 unavailableIfPatchBroken("feed-filter"),
                 "hide_top_live"
         ));
-        feedRows.add(boolToggle(
-                DriggyUiTheme.IconKind.PHOTO,
-                DriggyConfig.KEY_HIDE_PHOTOS,
-                false,
-                "Скрывать фоторежим",
-                "Пропускает публикации с набором фотографий",
-                unavailableIfPatchBroken("feed-filter"),
-                "hide_photos"
-        ));
-        feedRows.add(boolToggle(
-                DriggyUiTheme.IconKind.CLIP_SHORT,
-                DriggyConfig.KEY_HIDE_SHORT_CLIPS,
-                false,
-                "Скрывать короткие клипы",
-                "Пропускает видео короче 5 секунд",
-                unavailableIfPatchBroken("feed-filter"),
-                "hide_short"
-        ));
-        feedRows.add(boolToggle(
-                DriggyUiTheme.IconKind.REPOST,
-                DriggyConfig.KEY_HIDE_REPOSTS,
-                false,
-                "Скрывать репосты",
-                "Убирает чужие репосты из общей ленты",
-                unavailableIfPatchBroken("feed-filter"),
-                "hide_reposts"
-        ));
-        feedRows.add(boolToggle(
-                DriggyUiTheme.IconKind.MIC,
-                DriggyConfig.KEY_HIDE_AUTO_DUB,
-                false,
-                "Отключить автоперевод речи",
-                "Оставляет оригинальную звуковую дорожку вместо дубляжа",
-                unavailableIfPatchBroken("feed-filter"),
-                "hide_autodub"
-        ));
-        feedRows.add(boolToggle(
+        feedAdRows.add(boolToggle(
                 DriggyUiTheme.IconKind.INFO,
                 DriggyConfig.KEY_HIDE_SHOP,
                 false,
@@ -963,7 +1290,47 @@ public final class DriggySettingsActivity extends Activity {
                 unavailableIfPatchBroken("feed-filter"),
                 "hide_shop"
         ));
-        DriggyUiTheme.addGroupedRows(this, spec, parent, feedRows);
+        DriggyUiTheme.addGroupedRows(this, spec, parent, feedAdRows);
+
+        parent.addView(DriggyUiTheme.makeSectionHeader(this, spec, "Форматы и звук"));
+        List<View> feedFormatRows = new ArrayList<View>();
+        feedFormatRows.add(boolToggle(
+                DriggyUiTheme.IconKind.PHOTO,
+                DriggyConfig.KEY_HIDE_PHOTOS,
+                false,
+                "Скрывать фоторежим",
+                "Пропускает публикации с набором фотографий",
+                unavailableIfPatchBroken("feed-filter"),
+                "hide_photos"
+        ));
+        feedFormatRows.add(boolToggle(
+                DriggyUiTheme.IconKind.CLIP_SHORT,
+                DriggyConfig.KEY_HIDE_SHORT_CLIPS,
+                false,
+                "Скрывать короткие клипы",
+                "Пропускает видео короче 5 секунд",
+                unavailableIfPatchBroken("feed-filter"),
+                "hide_short"
+        ));
+        feedFormatRows.add(boolToggle(
+                DriggyUiTheme.IconKind.REPOST,
+                DriggyConfig.KEY_HIDE_REPOSTS,
+                false,
+                "Скрывать репосты",
+                "Убирает чужие репосты из общей ленты",
+                unavailableIfPatchBroken("feed-filter"),
+                "hide_reposts"
+        ));
+        feedFormatRows.add(boolToggle(
+                DriggyUiTheme.IconKind.MIC,
+                DriggyConfig.KEY_HIDE_AUTO_DUB,
+                false,
+                "Отключить автоперевод речи",
+                "Оставляет оригинальную звуковую дорожку вместо дубляжа",
+                unavailableIfPatchBroken("feed-filter"),
+                "hide_autodub"
+        ));
+        DriggyUiTheme.addGroupedRows(this, spec, parent, feedFormatRows);
 
         parent.addView(DriggyUiTheme.makeSectionHeader(this, spec, "Помощь фильтру рекламы"));
         List<View> adHelpRows = new ArrayList<View>();
@@ -1012,8 +1379,10 @@ public final class DriggySettingsActivity extends Activity {
         parent.addView(DriggyUiTheme.makeSectionHeader(this, spec, "Таймер перерыва в ленте"));
         LinearLayout focusCard = DriggyUiTheme.makeCard(this, spec, 16, 14);
         if (isHighlighted("focus_timer")) {
+            focusCard.setTag(HIGHLIGHT_TAG_KEY, Boolean.TRUE);
             focusCard.setBackground(DriggyUiTheme.makeGroupedRowBackground(this, spec, 0, 1, true));
         }
+        attachFav(focusCard, "Таймер перерыва в ленте", "focus_timer", false);
         TextView fLead = new TextView(this);
         fLead.setText("Напомнит отдохнуть, если вы долго смотрите ленту подряд");
         fLead.setTextColor(spec.mutedText);
@@ -1048,6 +1417,14 @@ public final class DriggySettingsActivity extends Activity {
                 }
         ));
         parent.addView(focusCard);
+
+        addSectionResetBlock(
+                parent,
+                "Сбросить настройки ленты",
+                "Вернёт стандартные фильтры ленты и выключит таймер перерыва",
+                "reset_feed",
+                DriggySettingsResetter.SECTION_FEED
+        );
     }
 
     // ------------------- Подэкран «Оформление»
@@ -1061,21 +1438,79 @@ public final class DriggySettingsActivity extends Activity {
 
     private void renderAppearancePage(LinearLayout parent) {
         parent.addView(DriggyUiTheme.makePageLead(
-                this, spec, "Выберите между привычным оформлением TikTok и темой Material You. Изменения применяются сразу."));
+                this, spec, "Выберите между привычным оформлением TikTok и темой Material You, настройте цвета и шрифт интерфейса."));
 
         parent.addView(DriggyUiTheme.makeSectionHeader(this, spec, "Тема настроек"));
-        parent.addView(DriggyUiTheme.makeThemePreviewSelector(
+        LinearLayout themeWrap = DriggyUiTheme.makeThemePreviewSelector(
                 this,
                 spec,
                 new DriggyUiTheme.ThemePickedListener() {
                     @Override
                     public void onThemePicked(int themeMode) {
-                        if (DriggyConfig.uiThemeMode() != themeMode) {
-                            DriggyConfig.setUiThemeMode(themeMode);
-                        }
+                        openThemePreview(themeMode);
                     }
                 }
-        ));
+        );
+        if (isHighlighted("theme_selector")) {
+            themeWrap.setTag(HIGHLIGHT_TAG_KEY, Boolean.TRUE);
+        }
+        attachFav(themeWrap, "Тема настроек", "theme_selector", false);
+        parent.addView(themeWrap);
+
+        TextView previewHint = new TextView(this);
+        previewHint.setText("Нажмите на тему, чтобы посмотреть реальные экраны перед применением");
+        previewHint.setTextColor(spec.mutedText);
+        previewHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f);
+        previewHint.setPadding(dp(4), dp(6), dp(4), dp(8));
+        parent.addView(previewHint);
+
+        parent.addView(DriggyUiTheme.makeSectionHeader(this, spec, "Шрифт и значок"));
+        List<View> fontAndIconRows = new ArrayList<View>();
+        View fontRow = DriggyUiTheme.makeNavRow(
+                this,
+                spec,
+                DriggyUiTheme.IconKind.SLIDERS,
+                "Шрифт интерфейса",
+                "Встроенные стили или файл .ttf / .otf. Только для экранов Driggy.",
+                DriggyFontManager.currentFontLabel(),
+                null,
+                isHighlighted("ui_font"),
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        navigateTo(PAGE_FONTS, "");
+                    }
+                }
+        );
+        attachFav(fontRow, "Шрифт интерфейса", "ui_font", false);
+        fontAndIconRows.add(fontRow);
+
+        View disguiseRow = DriggyUiTheme.makeToggleRow(
+                this,
+                spec,
+                DriggyUiTheme.IconKind.DISGUISE,
+                "Обычный значок и название TikTok",
+                "Меняет иконку «Driggy» на рабочем столе на стандартную «TikTok». После переключения приложение закроется.",
+                DriggyConfig.disguiseAsTikTok(),
+                null,
+                isHighlighted("disguise"),
+                null,
+                new DriggyUiTheme.ToggleListener() {
+                    @Override
+                    public void onChanged(boolean checked) {
+                        AppIconSwitcher.applyDisguise(DriggySettingsActivity.this, checked, DriggySettingsActivity.this);
+                        DriggyUiTheme.showSnackbar(
+                                DriggySettingsActivity.this,
+                                checked
+                                        ? "Включён обычный значок и название TikTok"
+                                        : "Возвращён значок и название Driggy"
+                        );
+                    }
+                }
+        );
+        attachFav(disguiseRow, "Обычный значок и название TikTok", "disguise", false);
+        fontAndIconRows.add(disguiseRow);
+        DriggyUiTheme.addGroupedRows(this, spec, parent, fontAndIconRows);
 
         boolean isM3 = DriggyConfig.uiThemeMode() == DriggyConfig.THEME_MATERIAL_YOU;
         parent.addView(DriggyUiTheme.makeSectionHeader(this, spec, "Цвета и фон"));
@@ -1111,12 +1546,12 @@ public final class DriggySettingsActivity extends Activity {
             DriggyUiTheme.addGroupedRows(this, spec, parent, lockedRow);
         } else {
             List<View> m3Rows = new ArrayList<View>();
-            m3Rows.add(DriggyUiTheme.makeToggleRow(
+            View amoledRow = DriggyUiTheme.makeToggleRow(
                     this,
                     spec,
                     DriggyUiTheme.IconKind.PALETTE,
                     "Чистый чёрный фон в тёмной теме",
-                    "Подходит для экранов с глубоким чёрным (AMOLED)",
+                    "Подходит для экранов с глубоким чёрным",
                     DriggyConfig.amoledDark(),
                     null,
                     isHighlighted("amoled"),
@@ -1128,11 +1563,13 @@ public final class DriggySettingsActivity extends Activity {
                             DriggyUiTheme.notifyThemeChanged();
                         }
                     }
-            ));
+            );
+            attachFav(amoledRow, "Чистый чёрный фон", "amoled", false);
+            m3Rows.add(amoledRow);
 
             boolean dynSupported = Build.VERSION.SDK_INT >= 31;
             boolean isDyn = dynSupported && DriggyConfig.accentMode() == DriggyConfig.ACCENT_MODE_MATERIAL_YOU;
-            m3Rows.add(DriggyUiTheme.makeActionRow(
+            View dynRow = DriggyUiTheme.makeActionRow(
                     this,
                     spec,
                     DriggyUiTheme.IconKind.PALETTE,
@@ -1143,7 +1580,7 @@ public final class DriggySettingsActivity extends Activity {
                     isDyn ? "Выбран" : (dynSupported ? "Включить" : "Нет"),
                     false,
                     null,
-                    isDyn,
+                    isHighlighted("dynamic_accent"),
                     new View.OnClickListener() {
                         @Override
                         public void onClick(View v) {
@@ -1157,7 +1594,9 @@ public final class DriggySettingsActivity extends Activity {
                             DriggyUiTheme.notifyThemeChanged();
                         }
                     }
-            ));
+            );
+            attachFav(dynRow, "Цвета из обоев", "dynamic_accent", false);
+            m3Rows.add(dynRow);
             DriggyUiTheme.addGroupedRows(this, spec, parent, m3Rows);
 
             parent.addView(DriggyUiTheme.makeSectionHeader(this, spec, "Готовые цвета"));
@@ -1172,7 +1611,6 @@ public final class DriggySettingsActivity extends Activity {
                 row.setGravity(Gravity.CENTER_VERTICAL);
                 row.setMinimumHeight(dp(52));
                 row.setPadding(dp(14), dp(10), dp(14), dp(10));
-                if (sel) row.setTag(0x4452484C, Boolean.TRUE);
 
                 View dot = new View(this);
                 GradientDrawable gd = new GradientDrawable();
@@ -1204,7 +1642,7 @@ public final class DriggySettingsActivity extends Activity {
                 colorRows.add(row);
             }
 
-            colorRows.add(DriggyUiTheme.makeActionRow(
+            View customClrRow = DriggyUiTheme.makeActionRow(
                     this,
                     spec,
                     DriggyUiTheme.IconKind.PALETTE,
@@ -1220,36 +1658,454 @@ public final class DriggySettingsActivity extends Activity {
                             openCustomColorDialog();
                         }
                     }
-            ));
+            );
+            attachFav(customClrRow, "Свой цвет", "custom_color", false);
+            colorRows.add(customClrRow);
             DriggyUiTheme.addGroupedRows(this, spec, parent, colorRows);
         }
 
-        parent.addView(DriggyUiTheme.makeSectionHeader(this, spec, "Значок приложения"));
-        List<View> disguiseRows = new ArrayList<View>();
-        disguiseRows.add(DriggyUiTheme.makeToggleRow(
+        addSectionResetBlock(
+                parent,
+                "Сбросить оформление",
+                "Вернёт стандартную тему, цвета и шрифт по умолчанию (значок приложения не изменится)",
+                "reset_appearance",
+                DriggySettingsResetter.SECTION_APPEARANCE
+        );
+    }
+
+    private void openThemePreview(int themeMode) {
+        previewCandidateThemeMode = themeMode;
+        previewScreenTab = 0;
+        navigateTo(PAGE_THEME_PREVIEW, "");
+    }
+
+    private void renderThemePreviewPage(LinearLayout parent) {
+        boolean previewM3 = previewCandidateThemeMode == DriggyConfig.THEME_MATERIAL_YOU;
+        String themeTitle = previewM3 ? "Material You" : "Стандартная";
+        parent.addView(DriggyUiTheme.makePageLead(
                 this,
                 spec,
-                DriggyUiTheme.IconKind.DISGUISE,
-                "Обычный значок и название TikTok",
-                "Меняет иконку «Driggy» на рабочем столе на стандартную «TikTok». После переключения приложение закроется.",
-                DriggyConfig.disguiseAsTikTok(),
-                null,
-                isHighlighted("disguise"),
-                null,
-                new DriggyUiTheme.ToggleListener() {
+                "Так будут выглядеть реальные экраны настроек в теме «" + themeTitle
+                        + "». Настройка изменится только после нажатия «Применить»."
+        ));
+
+        final HorizontalScrollView carousel = new HorizontalScrollView(this);
+        carousel.setHorizontalScrollBarEnabled(false);
+
+        int screenW = getResources().getDisplayMetrics().widthPixels;
+        final int cardW = Math.min(dp(340), Math.max(dp(230), Math.round(screenW * 0.78f)));
+        final int cardGap = dp(12);
+
+        parent.addView(DriggyUiTheme.makeSegmentedChoice(
+                this,
+                spec,
+                new String[]{"Главная", "Лента", "Профиль"},
+                previewScreenTab,
+                new DriggyUiTheme.ToggleChoiceListener() {
                     @Override
-                    public void onChanged(boolean checked) {
-                        AppIconSwitcher.applyDisguise(DriggySettingsActivity.this, checked, DriggySettingsActivity.this);
-                        DriggyUiTheme.showSnackbar(
-                                DriggySettingsActivity.this,
-                                checked
-                                        ? "Включён обычный значок и название TikTok"
-                                        : "Возвращён значок и название Driggy"
-                        );
+                    public void onSelected(int index) {
+                        previewScreenTab = index;
+                        carousel.smoothScrollTo(index * (cardW + cardGap), 0);
                     }
                 }
         ));
-        DriggyUiTheme.addGroupedRows(this, spec, parent, disguiseRows);
+
+        View spacerTop = new View(this);
+        parent.addView(spacerTop, new LinearLayout.LayoutParams(1, dp(10)));
+
+        LinearLayout strip = new LinearLayout(this);
+        strip.setOrientation(LinearLayout.HORIZONTAL);
+        strip.setPadding(dp(2), dp(4), dp(2), dp(4));
+
+        for (int s = 0; s < 3; s++) {
+            LinearLayout frameCard = buildThemePreviewScreenFrame(s);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(cardW, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (s < 2) lp.rightMargin = cardGap;
+            strip.addView(frameCard, lp);
+        }
+        carousel.addView(strip, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        parent.addView(carousel);
+
+        if (previewScreenTab > 0) {
+            carousel.post(new Runnable() {
+                @Override
+                public void run() {
+                    carousel.scrollTo(previewScreenTab * (cardW + cardGap), 0);
+                }
+            });
+        }
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams actLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        actLp.topMargin = dp(14);
+
+        TextView cancelBtn = DriggyUiTheme.makeTonalButton(this, spec, "Отмена", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                navigationDirection = -1;
+                navigateTo(PAGE_APPEARANCE, "");
+            }
+        });
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        cLp.rightMargin = dp(10);
+        actions.addView(cancelBtn, cLp);
+
+        TextView applyBtn = DriggyUiTheme.makePrimaryButton(this, spec, "Применить", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                DriggyUndoManager.StateSnapshot before = DriggyUndoManager.StateSnapshot.capture(DriggySettingsActivity.this);
+                boolean changed = DriggyConfig.uiThemeMode() != previewCandidateThemeMode;
+                if (changed) {
+                    DriggyConfig.setUiThemeMode(previewCandidateThemeMode);
+                }
+                navigationDirection = -1;
+                currentPage = PAGE_APPEARANCE;
+                highlightedSettingId = "";
+                rebuildScreen(false);
+                if (changed) {
+                    String name = previewCandidateThemeMode == DriggyConfig.THEME_MATERIAL_YOU
+                            ? "Material You" : "Стандартная";
+                    DriggyUndoManager.record(DriggySettingsActivity.this, "Тема изменена: " + name, before);
+                } else {
+                    DriggyUiTheme.showSnackbar(DriggySettingsActivity.this, "Эта тема уже выбрана");
+                }
+            }
+        });
+        actions.addView(applyBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.35f));
+        parent.addView(actions, actLp);
+    }
+
+    private LinearLayout buildThemePreviewScreenFrame(int screenIndex) {
+        LinearLayout phoneCard = new LinearLayout(this);
+        phoneCard.setOrientation(LinearLayout.VERTICAL);
+        phoneCard.setPadding(dp(12), dp(12), dp(12), dp(12));
+
+        GradientDrawable frameBg = new GradientDrawable();
+        frameBg.setColor(spec.surface);
+        frameBg.setCornerRadius(dp(spec.standard ? 14 : 24));
+        frameBg.setStroke(Math.max(1, dp(1)), spec.stroke);
+        phoneCard.setBackground(frameBg);
+
+        TextView caption = new TextView(this);
+        String screenName = screenIndex == 0 ? "Главная"
+                : (screenIndex == 1 ? "Лента и фильтры" : "Профиль и значки");
+        caption.setText("Экран " + (screenIndex + 1) + " из 3 • " + screenName);
+        caption.setTextColor(spec.sectionHeaderColor);
+        caption.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        caption.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        caption.setPadding(dp(2), 0, dp(2), dp(8));
+        phoneCard.addView(caption);
+
+        // Имитация верхней шапки реального экрана
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(0, dp(2), 0, dp(8));
+        View backIco = DriggyUiTheme.makeIconBadge(this, spec, DriggyUiTheme.IconKind.BACK,
+                spec.standard ? Color.TRANSPARENT : spec.cardAlt, spec.text, spec.standard ? 18 : 28);
+        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(dp(spec.standard ? 18 : 28), dp(spec.standard ? 18 : 28));
+        bLp.rightMargin = dp(8);
+        header.addView(backIco, bLp);
+
+        TextView hdrTitle = new TextView(this);
+        hdrTitle.setText(screenName);
+        hdrTitle.setTextColor(spec.text);
+        hdrTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, spec.standard ? 16.5f : 18f);
+        hdrTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        hdrTitle.setSingleLine(true);
+        hdrTitle.setEllipsize(TextUtils.TruncateAt.END);
+        header.addView(hdrTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        phoneCard.addView(header);
+
+        List<View> rows = new ArrayList<View>();
+        if (screenIndex == 0) {
+            rows.add(DriggyUiTheme.makeToggleRow(this, spec, DriggyUiTheme.IconKind.SHIELD,
+                    "Скрывать рекламу", null, true, null, false, null, null));
+            rows.add(DriggyUiTheme.makeToggleRow(this, spec, DriggyUiTheme.IconKind.DOWNLOAD,
+                    "Без водяного знака", null, true, null, false, null, null));
+            rows.add(DriggyUiTheme.makeNavRow(this, spec, DriggyUiTheme.IconKind.GLOBE,
+                    "Основное", null, null, null, false, new View.OnClickListener() {
+                        @Override public void onClick(View v) {}
+                    }));
+            rows.add(DriggyUiTheme.makeNavRow(this, spec, DriggyUiTheme.IconKind.PALETTE,
+                    "Оформление", null, null, null, false, new View.OnClickListener() {
+                        @Override public void onClick(View v) {}
+                    }));
+        } else if (screenIndex == 1) {
+            rows.add(DriggyUiTheme.makeToggleRow(this, spec, DriggyUiTheme.IconKind.EYE_OFF,
+                    "Скрывать ролики от ИИ", "Пропуск видео с пометкой ИИ", false, null, false, null, null));
+            rows.add(DriggyUiTheme.makeToggleRow(this, spec, DriggyUiTheme.IconKind.LIVE,
+                    "Скрывать эфиры в ленте", "Автоперелистывание трансляций", true, null, false, null, null));
+            rows.add(DriggyUiTheme.makeToggleRow(this, spec, DriggyUiTheme.IconKind.PHOTO,
+                    "Скрывать фоторежим", "Пропуск фотокаруселей", false, null, false, null, null));
+        } else {
+            phoneCard.addView(DriggyUiTheme.makeBanner(this, spec, DriggyUiTheme.BannerKind.INFO,
+                    "Значки сообщества", "Видны рядом с именем в профиле и ленте."));
+            rows.add(DriggyUiTheme.makeToggleRow(this, spec, DriggyUiTheme.IconKind.STAR,
+                    "Показывать ваши значки", null, true, null, false, null, null));
+            rows.add(DriggyUiTheme.makeActionRow(this, spec, DriggyUiTheme.IconKind.REFRESH,
+                    "Обновить значки", "Синхронизация с сервером", "Обновить", false, null, false, null));
+        }
+        DriggyUiTheme.addGroupedRows(this, spec, phoneCard, rows);
+        disableInteractionsInsidePreview(phoneCard);
+        return phoneCard;
+    }
+
+    private void disableInteractionsInsidePreview(View v) {
+        if (v == null) return;
+        v.setClickable(false);
+        v.setFocusable(false);
+        if (v instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) v;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                disableInteractionsInsidePreview(vg.getChildAt(i));
+            }
+        }
+    }
+
+    private void renderFontsPage(LinearLayout parent) {
+        parent.addView(DriggyUiTheme.makePageLead(
+                this,
+                spec,
+                "Выберите готовый стиль или откройте свой файл шрифта (.ttf или .otf). Шрифт меняется только в окнах Driggy, не в видео и интерфейсе TikTok."
+        ));
+
+        parent.addView(DriggyUiTheme.makeSectionHeader(this, spec, "Предпросмотр текста"));
+        LinearLayout sampleCard = DriggyUiTheme.makeCard(this, spec, 16, 14);
+        TextView sampleBadge = DriggyUiTheme.makeTagPill(
+                this, spec, "Сейчас: " + DriggyFontManager.currentFontLabel(),
+                spec.primaryContainer, spec.onPrimaryContainer);
+        LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sLp.bottomMargin = dp(8);
+        sampleCard.addView(sampleBadge, sLp);
+
+        TextView sampleTitle = new TextView(this);
+        sampleTitle.setText("Заголовок экрана и кнопок Driggy");
+        sampleTitle.setTextColor(spec.text);
+        sampleTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
+        sampleTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        sampleCard.addView(sampleTitle);
+
+        TextView sampleBody = new TextView(this);
+        sampleBody.setText("Привет! Так будет выглядеть текст в настройках и окнах Driggy.\nАа Бб Вв — Aa Bb Cc — 0123456789");
+        sampleBody.setTextColor(spec.mutedText);
+        sampleBody.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        sampleBody.setLineSpacing(dp(2), 1.08f);
+        sampleBody.setPadding(0, dp(6), 0, 0);
+        sampleCard.addView(sampleBody);
+        parent.addView(sampleCard);
+
+        parent.addView(DriggyUiTheme.makeSectionHeader(this, spec, "Встроенные шрифты"));
+        String curPreset = DriggyConfig.fontPreset();
+        List<View> presetRows = new ArrayList<View>();
+        for (final DriggyFontManager.PresetInfo preset : DriggyFontManager.BUILTIN_PRESETS) {
+            boolean selected = preset.id.equals(curPreset);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setMinimumHeight(dp(56));
+            row.setPadding(dp(14), dp(10), dp(14), dp(10));
+            if (selected) row.setTag(HIGHLIGHT_TAG_KEY, Boolean.TRUE);
+
+            DriggyFontManager.FontPair samplePair = DriggyFontManager.builtinFontPair(preset.id);
+            LinearLayout texts = new LinearLayout(this);
+            texts.setOrientation(LinearLayout.VERTICAL);
+
+            TextView tvTitle = new TextView(this);
+            tvTitle.setText(preset.title);
+            tvTitle.setTextColor(spec.text);
+            tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
+            tvTitle.setTypeface(samplePair.medium);
+            tvTitle.setTag(DriggyFontManager.TAG_FONT_ROLE, DriggyFontManager.ROLE_KEEP);
+            texts.addView(tvTitle);
+
+            TextView tvSub = new TextView(this);
+            tvSub.setText(preset.subtitle);
+            tvSub.setTextColor(spec.mutedText);
+            tvSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            tvSub.setTypeface(samplePair.regular);
+            tvSub.setTag(DriggyFontManager.TAG_FONT_ROLE, DriggyFontManager.ROLE_KEEP);
+            tvSub.setPadding(0, dp(2), 0, 0);
+            texts.addView(tvSub);
+
+            row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            if (selected) {
+                row.addView(DriggyUiTheme.makeIconBadge(
+                        this, spec, DriggyUiTheme.IconKind.CHECK, spec.accent, spec.onAccent, 24));
+            }
+            row.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (preset.id.equals(DriggyConfig.fontPreset())) return;
+                    DriggyUndoManager.StateSnapshot before = DriggyUndoManager.StateSnapshot.capture(DriggySettingsActivity.this);
+                    DriggyConfig.setFontPreset(preset.id);
+                    DriggyUndoManager.record(DriggySettingsActivity.this, "Шрифт: " + preset.title, before);
+                }
+            });
+            presetRows.add(row);
+        }
+        DriggyUiTheme.addGroupedRows(this, spec, parent, presetRows);
+
+        parent.addView(DriggyUiTheme.makeSectionHeader(this, spec, "Свой файл шрифта"));
+        List<View> customRows = new ArrayList<View>();
+        String curCustomSub = DriggyConfig.FONT_CUSTOM.equals(curPreset)
+                ? ("Сейчас используется: " + DriggyFontManager.currentFontLabel())
+                : "Поддерживаются файлы .ttf и .otf с телефона";
+        customRows.add(DriggyUiTheme.makeActionRow(
+                this,
+                spec,
+                DriggyUiTheme.IconKind.OPEN_IN_NEW,
+                "Выбрать файл (.ttf или .otf)",
+                curCustomSub,
+                "Выбрать",
+                false,
+                null,
+                false,
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        launchFontImportPicker();
+                    }
+                }
+        ));
+        DriggyUiTheme.addGroupedRows(this, spec, parent, customRows);
+    }
+
+    private void launchFontImportPicker() {
+        try {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+            startActivityForResult(intent, REQ_FONT_IMPORT);
+        } catch (Throwable t) {
+            DriggyUiTheme.showSnackbar(this, "Не удалось открыть выбор файла шрифта");
+        }
+    }
+
+    private void handleFontImportUri(Uri uri) {
+        if (uri == null) return;
+        String fileName = resolveDocumentDisplayName(uri);
+        try (InputStream is = getContentResolver().openInputStream(uri)) {
+            if (is == null) {
+                DriggyUiTheme.showSnackbar(this, "Не удалось открыть выбранный файл");
+                return;
+            }
+            final DriggyFontManager.PreviewStageResult staged =
+                    DriggyFontManager.prepareCustomFontPreview(this, is, fileName);
+            if (!staged.ok) {
+                DriggyUiTheme.showDialog(
+                        this,
+                        spec,
+                        DriggyUiTheme.makeIconBadge(this, spec, DriggyUiTheme.IconKind.WARNING,
+                                spec.dangerBg, spec.dangerFg, 42),
+                        "Файл шрифта не подходит",
+                        !staged.errorMessage.isEmpty()
+                                ? staged.errorMessage
+                                : "Файл повреждён или не является шрифтом (.ttf / .otf). Текущий шрифт не изменён.",
+                        null,
+                        "Понятно",
+                        null,
+                        null,
+                        null
+                );
+                return;
+            }
+
+            LinearLayout previewBody = DriggyUiTheme.makeCard(this, spec, 14, 12);
+            TextView tvTitle = new TextView(this);
+            tvTitle.setText("Так будет выглядеть текст в Driggy");
+            tvTitle.setTextColor(spec.text);
+            tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
+            tvTitle.setTypeface(staged.typeface, Typeface.BOLD);
+            tvTitle.setTag(DriggyFontManager.TAG_FONT_ROLE, DriggyFontManager.ROLE_KEEP);
+            previewBody.addView(tvTitle);
+
+            TextView tvSample = new TextView(this);
+            tvSample.setText("Привет! Проверка русского и латинского алфавита.\nАа Бб Вв Яя — Aa Bb Cc — 0123456789\nНастройки • Переключатели • Поиск");
+            tvSample.setTextColor(spec.mutedText);
+            tvSample.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+            tvSample.setLineSpacing(dp(2), 1.08f);
+            tvSample.setPadding(0, dp(6), 0, 0);
+            tvSample.setTypeface(staged.typeface);
+            tvSample.setTag(DriggyFontManager.TAG_FONT_ROLE, DriggyFontManager.ROLE_KEEP);
+            previewBody.addView(tvSample);
+
+            final boolean[] applied = new boolean[]{false};
+            Dialog dlg = DriggyUiTheme.showDialog(
+                    this,
+                    spec,
+                    null,
+                    "Предпросмотр: " + staged.displayName,
+                    "Проверьте, хорошо ли читаются русские буквы и цифры перед сохранением.",
+                    previewBody,
+                    "Применить",
+                    new DriggyUiTheme.DialogAction() {
+                        @Override
+                        public boolean onClick(Dialog dialog) {
+                            DriggyUndoManager.StateSnapshot before =
+                                    DriggyUndoManager.StateSnapshot.capture(DriggySettingsActivity.this);
+                            if (DriggyFontManager.applyPreparedCustomFont(DriggySettingsActivity.this, staged)) {
+                                applied[0] = true;
+                                DriggyUiTheme.notifyThemeChanged();
+                                DriggyUndoManager.record(
+                                        DriggySettingsActivity.this,
+                                        "Шрифт: " + staged.displayName,
+                                        before
+                                );
+                            } else {
+                                DriggyFontManager.discardPreparedPreview(staged);
+                                DriggyUiTheme.showSnackbar(DriggySettingsActivity.this, "Не удалось сохранить шрифт");
+                            }
+                            return true;
+                        }
+                    },
+                    "Отмена",
+                    new DriggyUiTheme.DialogAction() {
+                        @Override
+                        public boolean onClick(Dialog dialog) {
+                            DriggyFontManager.discardPreparedPreview(staged);
+                            return true;
+                        }
+                    }
+            );
+            if (dlg != null) {
+                dlg.setOnDismissListener(new android.content.DialogInterface.OnDismissListener() {
+                    @Override
+                    public void onDismiss(android.content.DialogInterface dialog) {
+                        if (dialog instanceof Dialog) {
+                            DriggyMd3.hideSoftInput((Dialog) dialog);
+                        }
+                        if (!applied[0]) {
+                            DriggyFontManager.discardPreparedPreview(staged);
+                        }
+                    }
+                });
+            } else {
+                DriggyFontManager.discardPreparedPreview(staged);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Ошибка чтения файла шрифта", t);
+            DriggyUiTheme.showSnackbar(this, "Не удалось прочитать выбранный файл");
+        }
+    }
+
+    private String resolveDocumentDisplayName(Uri uri) {
+        if (uri == null) return "";
+        try (Cursor c = getContentResolver().query(
+                uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                String n = c.getString(0);
+                if (n != null && !n.trim().isEmpty()) return n.trim();
+            }
+        } catch (Throwable ignored) {
+        }
+        String last = uri.getLastPathSegment();
+        return last == null ? "" : last;
     }
 
     private void openCustomColorDialog() {
@@ -1341,13 +2197,21 @@ public final class DriggySettingsActivity extends Activity {
         rows.add(boolToggle(
                 DriggyUiTheme.IconKind.SMILE,
                 DriggyConfig.KEY_TIKTOK_NEW_EMOJIS,
-                false,
+                true,
                 "Дополнительные эмодзи",
                 "Включает набор новых встроенных эмодзи TikTok (нужен перезапуск приложения)",
                 unavailableIfPatchBroken("feed-filter"),
                 "new_emojis"
         ));
         DriggyUiTheme.addGroupedRows(this, spec, parent, rows);
+
+        addSectionResetBlock(
+                parent,
+                "Сбросить дополнительные настройки",
+                "Вернёт ссылки, комментарии, эмодзи и голосовой поиск к значениям по умолчанию",
+                "reset_extra",
+                DriggySettingsResetter.SECTION_EXTRA
+        );
     }
 
     // ------------------- Подэкран «О Driggy»
@@ -1356,17 +2220,38 @@ public final class DriggySettingsActivity extends Activity {
         String tiktokVersion = DriggyUiTheme.resolveTikTokVersion(this);
         parent.addView(DriggyUiTheme.makeSectionHeader(this, spec, "Версия"));
         List<View> verRows = new ArrayList<View>();
-        verRows.add(DriggyUiTheme.makeNavRow(
+        verRows.add(DriggyUiTheme.makeInfoRow(
                 this, spec, DriggyUiTheme.IconKind.INFO,
-                "Версия Driggy", null, tiktokVersion + " • " + DRIGGY_VERSION, null, false, null));
-        verRows.add(DriggyUiTheme.makeNavRow(
+                "Версия Driggy", null, DRIGGY_VERSION, false, null));
+        verRows.add(DriggyUiTheme.makeInfoRow(
                 this, spec, DriggyUiTheme.IconKind.PLAY,
-                "Версия TikTok", null, tiktokVersion, null, false, null));
+                "Версия TikTok", null, tiktokVersion, false, null));
         DriggyUiTheme.addGroupedRows(this, spec, parent, verRows);
+
+        parent.addView(DriggyUiTheme.makeSectionHeader(this, spec, "О проекте"));
+        List<View> projectRows = new ArrayList<View>();
+        projectRows.add(DriggyUiTheme.makeInfoRow(
+                this, spec, DriggyUiTheme.IconKind.INFO,
+                "Разработка", "Модификация Driggy разработана с помощью нейросети", null, false, null));
+        DriggyUiTheme.addGroupedRows(this, spec, parent, projectRows);
 
         parent.addView(DriggyUiTheme.makeSectionHeader(this, spec, "Управление и конфиденциальность"));
         List<View> actRows = new ArrayList<View>();
-        actRows.add(DriggyUiTheme.makeNavRow(
+        View whatsNewRow = DriggyUiTheme.makeNavRow(
+                this, spec, DriggyUiTheme.IconKind.INFO,
+                "Что изменилось",
+                "Короткий список нововведений версии " + DRIGGY_VERSION,
+                null, null, isHighlighted("whats_new"),
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        DriggyChangelog.showDialog(DriggySettingsActivity.this, spec);
+                    }
+                });
+        attachFav(whatsNewRow, "Что изменилось", "whats_new", false);
+        actRows.add(whatsNewRow);
+
+        View privacyRow = DriggyUiTheme.makeNavRow(
                 this, spec, DriggyUiTheme.IconKind.PRIVACY,
                 "Что мы храним и отправляем",
                 "Честный список всех отправок на сервер и удаление ваших данных",
@@ -1376,7 +2261,9 @@ public final class DriggySettingsActivity extends Activity {
                     public void onClick(View v) {
                         navigateTo(PAGE_PRIVACY_DATA, "");
                     }
-                }));
+                });
+        attachFav(privacyRow, "Что мы храним и отправляем", "privacy_data", false);
+        actRows.add(privacyRow);
 
         actRows.add(DriggyUiTheme.makeNavRow(
                 this, spec, DriggyUiTheme.IconKind.SLIDERS,
@@ -1396,14 +2283,14 @@ public final class DriggySettingsActivity extends Activity {
                 this, spec, DriggyUiTheme.IconKind.REFRESH,
                 "Проверить обновления",
                 UpdateChecker.isRepoConfigured()
-                        ? "Проверить выход новой версии Driggy"
+                        ? "Проверить выход новой версии Driggy на GitHub"
                         : "Страница релизов откроется при настройке репозитория",
                 null, null, false,
                 new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
                         DriggyUiTheme.showSnackbar(DriggySettingsActivity.this, "Проверяем обновления...");
-                        UpdateChecker.checkLatestAsync(new UpdateChecker.Callback() {
+                        UpdateChecker.checkLatestAsync(DriggySettingsActivity.this, new UpdateChecker.Callback() {
                             @Override
                             public void onResult(final UpdateChecker.Result res) {
                                 runOnUiThread(new Runnable() {
@@ -1417,28 +2304,48 @@ public final class DriggySettingsActivity extends Activity {
                                                             : "Не удалось проверить обновления");
                                             return;
                                         }
-                                        boolean hasTag = res.latestTag != null && !res.latestTag.isEmpty();
                                         boolean hasLink = res.releaseUrl != null && !res.releaseUrl.isEmpty();
-                                        String body = hasTag
-                                                ? ("Доступна версия " + res.latestTag + "\n\n" + res.message)
+                                        String body = res.updateAvailable
+                                                ? (res.message + (hasLink ? ("\n\n" + res.releaseUrl) : ""))
                                                 : res.message;
-                                        DriggyUiTheme.showDialog(
-                                                DriggySettingsActivity.this,
-                                                spec,
-                                                null,
-                                                hasTag ? "Обновления Driggy" : "Проверка обновлений",
-                                                body,
-                                                null,
-                                                hasLink ? "Открыть страницу" : "Готово",
-                                                hasLink ? new DriggyUiTheme.DialogAction() {
+                                        String dialogTitle = res.updateAvailable
+                                                ? "Доступно обновление"
+                                                : "Проверка обновлений";
+                                        String priLabel = (res.updateAvailable && hasLink)
+                                                ? "Открыть страницу"
+                                                : "Понятно";
+                                        DriggyUiTheme.DialogAction priAct = (res.updateAvailable && hasLink)
+                                                ? new DriggyUiTheme.DialogAction() {
                                                     @Override
                                                     public boolean onClick(Dialog dialog) {
                                                         openExternalUrl(res.releaseUrl);
                                                         return true;
                                                     }
-                                                } : null,
-                                                hasLink ? "Закрыть" : null,
-                                                null
+                                                }
+                                                : null;
+                                        String secLabel = (res.updateAvailable && hasLink)
+                                                ? "Позже"
+                                                : (hasLink ? "Открыть релизы" : null);
+                                        DriggyUiTheme.DialogAction secAct = (!res.updateAvailable && hasLink)
+                                                ? new DriggyUiTheme.DialogAction() {
+                                                    @Override
+                                                    public boolean onClick(Dialog dialog) {
+                                                        openExternalUrl(res.releaseUrl);
+                                                        return true;
+                                                    }
+                                                }
+                                                : null;
+                                        DriggyUiTheme.showDialog(
+                                                DriggySettingsActivity.this,
+                                                spec,
+                                                null,
+                                                dialogTitle,
+                                                body,
+                                                null,
+                                                priLabel,
+                                                priAct,
+                                                secLabel,
+                                                secAct
                                         );
                                     }
                                 });
@@ -1554,58 +2461,58 @@ public final class DriggySettingsActivity extends Activity {
         parent.addView(DriggyUiTheme.makeSectionHeader(this, spec, "Функции с выходом в сеть"));
         List<View> rows = new ArrayList<View>();
 
-        rows.add(DriggyUiTheme.makeNavRow(
+        rows.add(DriggyUiTheme.makeInfoRow(
                 this, spec, DriggyUiTheme.IconKind.STAR,
                 "Общий список значков",
                 "В списке хранятся хеши номеров аккаунтов, проверка идёт на вашем телефоне. Ваш номер на сервер не уходит.",
-                "По запросу", null, false, null));
+                "По запросу", false, null));
 
-        rows.add(DriggyUiTheme.makeNavRow(
+        rows.add(DriggyUiTheme.makeInfoRow(
                 this, spec, DriggyUiTheme.IconKind.USER,
                 "Ваши значки и «Ранний пользователь»",
                 "Номер аккаунта, видимость и главный значок сохраняются на driggy-api.vercel.app и восстанавливаются после входа в аккаунт. Можно отключить и удалить эти данные.",
                 DriggyConfig.consentBadgeSelfSync() ? "Разрешено" : "Выключено",
-                null, false, null));
+                false, null));
 
-        rows.add(DriggyUiTheme.makeNavRow(
+        rows.add(DriggyUiTheme.makeInfoRow(
                 this, spec, DriggyUiTheme.IconKind.MIC,
                 "Русский голосовой поиск",
                 "Запись вашего голоса (до 12 секунд) отправляется через сервер Driggy в Google для распознавания и не сохраняется.",
                 DriggyConfig.consentVoiceSearch() ? "Разрешено" : "Выключено",
-                null, false, null));
+                false, null));
 
-        rows.add(DriggyUiTheme.makeNavRow(
+        rows.add(DriggyUiTheme.makeInfoRow(
                 this, spec, DriggyUiTheme.IconKind.SHIELD,
                 "Сообщить о рекламе",
                 "Выбранный отрывок уходит в Google через сервер Driggy только для разовой проверки и сразу удаляется.",
                 DriggyConfig.consentAdReport() ? "Разрешено" : "Выключено",
-                null, false, null));
+                false, null));
 
-        rows.add(DriggyUiTheme.makeNavRow(
+        rows.add(DriggyUiTheme.makeInfoRow(
                 this, spec, DriggyUiTheme.IconKind.CHECK,
                 "Помощь фильтру рекламы",
                 "Сохраняются только время начала и конца рекламы и результат проверки — без видео и без номера автора.",
                 DriggyConfig.adDatasetContribute() ? "Включено" : "Выключено",
-                null, false, null));
+                false, null));
 
-        rows.add(DriggyUiTheme.makeNavRow(
+        rows.add(DriggyUiTheme.makeInfoRow(
                 this, spec, DriggyUiTheme.IconKind.CHAPTERS,
                 "Просмотр частей видео",
                 "С сервера загружается общий список роликов с оглавлением не чаще раза в 30 минут. История ваших просмотров не отправляется.",
-                "По списку", null, false, null));
+                "По списку", false, null));
 
-        rows.add(DriggyUiTheme.makeNavRow(
+        rows.add(DriggyUiTheme.makeInfoRow(
                 this, spec, DriggyUiTheme.IconKind.CHAPTERS,
                 "Создание и правка частей",
                 "Только для тестеров и разработчиков: номер вашего аккаунта, кадры и описание ролика уходят на сервер Driggy и в Google, готовые части сохраняются.",
                 DriggyConfig.consentChaptersCreate() ? "Разрешено" : "Выключено",
-                null, false, null));
+                false, null));
 
-        rows.add(DriggyUiTheme.makeNavRow(
+        rows.add(DriggyUiTheme.makeInfoRow(
                 this, spec, DriggyUiTheme.IconKind.REFRESH,
                 "Проверка обновлений и локальные функции",
                 "Проверка версии заходит на GitHub. Огоньки, регион, скачивание и темы работают только внутри телефона.",
-                "На устройстве", null, false, null));
+                "На устройстве", false, null));
 
         DriggyUiTheme.addGroupedRows(this, spec, parent, rows);
 
@@ -1688,6 +2595,41 @@ public final class DriggySettingsActivity extends Activity {
 
     private void renderProfilePage(LinearLayout parent) {
         final BadgeHook.SeenProfile self = BadgeHook.readCurrentAccount();
+
+        if (BadgeSyncClient.shouldShowErrorWarning(this)) {
+            boolean hasSnapshot = BadgeSyncClient.hasSavedSnapshot(this);
+            LinearLayout syncWarn = DriggyUiTheme.makeBanner(
+                    this,
+                    spec,
+                    hasSnapshot ? DriggyUiTheme.BannerKind.WARNING : DriggyUiTheme.BannerKind.DANGER,
+                    "Ошибка синхронизации значков",
+                    BadgeSyncClient.buildProfileErrorMessage(this)
+            );
+            TextView retryBtn = DriggyUiTheme.makeTonalButton(this, spec, "Повторить сейчас", new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    BadgeSyncClient.syncIfDueAsync(DriggySettingsActivity.this, true, new BadgeSyncClient.SyncListener() {
+                        @Override
+                        public void onCompleted(boolean ok, boolean updated, final String message) {
+                            runOnUiThread(new Runnable() {
+                                @Override
+                                public void run() {
+                                    DriggyUiTheme.showSnackbar(DriggySettingsActivity.this, message);
+                                    if (!isFinishing() && !isDestroyed() && currentPage == PAGE_PROFILE) {
+                                        rebuildScreen(true);
+                                    }
+                                }
+                            });
+                        }
+                    });
+                }
+            });
+            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rLp.topMargin = dp(8);
+            syncWarn.addView(retryBtn, rLp);
+            parent.addView(syncWarn);
+        }
 
         if (!DriggyConfig.consentBadgeSelfSync()) {
             LinearLayout consentCard = DriggyUiTheme.makeBanner(
@@ -1827,6 +2769,7 @@ public final class DriggySettingsActivity extends Activity {
             empty.addView(tvEmpty);
             parent.addView(empty);
         } else {
+            List<View> badgeRows = new ArrayList<View>();
             for (int i = 0; i < myBadges.size(); i++) {
                 final BadgeHook.BadgeDef badge = myBadges.get(i);
                 final boolean isVisible = DriggyConfig.isBadgeVisible(badge.id);
@@ -1835,16 +2778,18 @@ public final class DriggySettingsActivity extends Activity {
                 LinearLayout row = new LinearLayout(this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setPadding(dp(14), dp(12), dp(14), dp(12));
-                row.setBackground(DriggyUiTheme.makeGroupedRowBackground(
-                        this, spec, i, myBadges.size(), isPrimary));
+                row.setMinimumHeight(dp(56));
+                row.setPadding(dp(12), dp(11), dp(12), dp(11));
+                if (isPrimary) {
+                    row.setTag(0x4452484C, Boolean.TRUE);
+                }
 
-                Bitmap bmp = BadgeHook.loadBadgeBitmap(this, badge, dp(36));
+                Bitmap bmp = BadgeHook.loadBadgeBitmap(this, badge, dp(34));
                 ImageView iv = new ImageView(this);
                 iv.setImageBitmap(bmp);
                 iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                iv.setAlpha(isVisible ? 1f : 0.4f);
-                row.addView(iv, new LinearLayout.LayoutParams(dp(38), dp(38)));
+                iv.setAlpha(isVisible ? 1f : 0.45f);
+                row.addView(iv, new LinearLayout.LayoutParams(dp(36), dp(36)));
 
                 LinearLayout col = new LinearLayout(this);
                 col.setOrientation(LinearLayout.VERTICAL);
@@ -1858,34 +2803,47 @@ public final class DriggySettingsActivity extends Activity {
                 tvT.setTextColor(spec.text);
                 tvT.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
                 tvT.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+                if (Build.VERSION.SDK_INT >= 23) {
+                    tvT.setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE);
+                }
                 col.addView(tvT);
 
                 TextView tvS = new TextView(this);
                 tvS.setText(isPrimary ? "Главный значок • показан первым" : (isVisible ? "Показан рядом с именем" : "Скрыт"));
-                tvS.setTextColor(isPrimary ? spec.accent : spec.mutedText);
+                tvS.setTextColor(isPrimary ? spec.textAccent : spec.mutedText);
                 tvS.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f);
+                if (Build.VERSION.SDK_INT >= 23) {
+                    tvS.setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE);
+                }
                 col.addView(tvS);
 
-                TextView priBtn = DriggyUiTheme.makeTextButton(
+                TextView priBtn = DriggyUiTheme.makeTagPill(
                         this,
                         spec,
                         isPrimary ? "★ Главный" : "☆ Сделать главным",
-                        new View.OnClickListener() {
-                            @Override
-                            public void onClick(View v) {
-                                if (isPrimary) {
-                                    DriggyConfig.setPrimaryBadgeId("");
-                                } else {
-                                    DriggyConfig.setBadgeVisible(badge.id, true);
-                                    DriggyConfig.setPrimaryBadgeId(badge.id);
-                                }
-                                BadgeHook.refreshTrackedViews();
-                                rebuildScreen(true);
-                            }
-                        }
+                        isPrimary ? spec.accent : spec.cardAlt,
+                        isPrimary ? spec.onAccent : spec.text
                 );
-                priBtn.setPadding(0, dp(4), dp(8), dp(2));
-                col.addView(priBtn);
+                priBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
+                priBtn.setMinHeight(dp(36));
+                priBtn.setGravity(Gravity.CENTER);
+                priBtn.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        if (isPrimary) {
+                            DriggyConfig.setPrimaryBadgeId("");
+                        } else {
+                            DriggyConfig.setBadgeVisible(badge.id, true);
+                            DriggyConfig.setPrimaryBadgeId(badge.id);
+                        }
+                        BadgeHook.refreshTrackedViews();
+                        rebuildScreen(true);
+                    }
+                });
+                LinearLayout.LayoutParams priLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                priLp.topMargin = dp(6);
+                col.addView(priBtn, priLp);
                 row.addView(col, cLp);
 
                 row.addView(DriggyUiTheme.makeToggle(this, spec, isVisible, new DriggyUiTheme.ToggleListener() {
@@ -1897,11 +2855,9 @@ public final class DriggySettingsActivity extends Activity {
                     }
                 }));
 
-                LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                rLp.bottomMargin = i < myBadges.size() - 1 ? dp(2) : dp(8);
-                parent.addView(row, rLp);
+                badgeRows.add(row);
             }
+            DriggyUiTheme.addGroupedRows(this, spec, parent, badgeRows);
         }
     }
 
@@ -2058,6 +3014,18 @@ public final class DriggySettingsActivity extends Activity {
         LinearLayout searchCard = DriggyUiTheme.makeCard(this, spec, 14, 14);
         final EditText targetInput = DriggyUiTheme.makeInputField(
                 this, spec, "Номер аккаунта или @имя", adminSearchInputText);
+        targetInput.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {}
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                adminSearchInputText = s == null ? "" : s.toString();
+            }
+        });
         searchCard.addView(targetInput);
 
         LinearLayout btnRow = new LinearLayout(this);
@@ -2069,6 +3037,7 @@ public final class DriggySettingsActivity extends Activity {
         TextView findBtn = DriggyUiTheme.makePrimaryButton(this, spec, "Найти", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                DriggyMd3.hideSoftInput(targetInput);
                 adminSearchInputText = targetInput.getText().toString().trim();
                 resolveAndLoadAdminTarget(adminSearchInputText);
             }
@@ -2409,6 +3378,339 @@ public final class DriggySettingsActivity extends Activity {
 
     // ------------------- Вспомогательные методы и индекс глобального поиска
 
+    private void addSectionResetBlock(
+            LinearLayout parent,
+            String title,
+            String subtitle,
+            String highlightId,
+            final String sectionId
+    ) {
+        parent.addView(DriggyUiTheme.makeSectionHeader(this, spec, "Сброс раздела"));
+        List<View> rows = new ArrayList<View>();
+        rows.add(DriggyUiTheme.makeActionRow(
+                this,
+                spec,
+                DriggyUiTheme.IconKind.REFRESH,
+                title,
+                subtitle,
+                "Сбросить",
+                true,
+                null,
+                isHighlighted(highlightId),
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        confirmAndResetSection(sectionId);
+                    }
+                }
+        ));
+        DriggyUiTheme.addGroupedRows(this, spec, parent, rows);
+    }
+
+    private void confirmAndResetSection(final String sectionId) {
+        final List<DriggySettingsResetter.ResetChange> changes =
+                DriggySettingsResetter.previewReset(this, sectionId);
+        String msg = DriggySettingsResetter.formatConfirmationMessage(sectionId, changes);
+        if (changes.isEmpty()) {
+            DriggyUiTheme.showDialog(
+                    this,
+                    spec,
+                    null,
+                    DriggySettingsResetter.sectionTitle(sectionId),
+                    msg,
+                    null,
+                    "Понятно",
+                    null,
+                    null,
+                    null
+            );
+            return;
+        }
+        DriggyUiTheme.showDialog(
+                this,
+                spec,
+                DriggyUiTheme.makeIconBadge(this, spec, DriggyUiTheme.IconKind.REFRESH,
+                        spec.warnBg, spec.warnFg, 42),
+                "Сбросить настройки?",
+                msg,
+                null,
+                "Сбросить",
+                new DriggyUiTheme.DialogAction() {
+                    @Override
+                    public boolean onClick(Dialog dialog) {
+                        DriggyUndoManager.StateSnapshot before =
+                                DriggyUndoManager.StateSnapshot.capture(DriggySettingsActivity.this);
+                        DriggySettingsResetter.resetSection(DriggySettingsActivity.this, sectionId);
+                        rebuildScreen(true);
+                        DriggyUndoManager.record(
+                                DriggySettingsActivity.this,
+                                "Сброс: " + DriggySettingsResetter.sectionTitle(sectionId),
+                                before
+                        );
+                        return true;
+                    }
+                },
+                "Отмена",
+                null
+        );
+    }
+
+    private void attachFav(View row, String title, String settingId, boolean onHome) {
+        if (row == null || settingId == null || settingId.trim().isEmpty()) return;
+        final boolean refreshHome = onHome;
+        DriggyUiTheme.attachFavoriteLongPress(row, title, settingId, new Runnable() {
+            @Override
+            public void run() {
+                if (refreshHome && currentPage == PAGE_HOME) {
+                    rebuildScreen(true);
+                }
+            }
+        });
+    }
+
+    private View buildFavoriteRowById(String id) {
+        if (id == null || id.trim().isEmpty()) return null;
+        String clean = id.trim();
+        View row = null;
+        String title = "";
+
+        if ("region".equals(clean)) {
+            RegionCatalog.RegionEntry reg = RegionCatalog.findByIso(DriggyConfig.regionIso());
+            title = "Регион";
+            row = DriggyUiTheme.makeNavRow(this, spec, DriggyUiTheme.IconKind.GLOBE,
+                    title, "Страна показа ленты",
+                    DriggyConfig.isRegionEnabled() ? reg.displayName : "Как в телефоне",
+                    unavailableIfPatchBroken("spoof-region"), false,
+                    new View.OnClickListener() {
+                        @Override public void onClick(View v) {
+                            startActivityForResult(new Intent(DriggySettingsActivity.this, DriggyRegionActivity.class), REQ_REGION_PICK);
+                        }
+                    });
+        } else if ("profile".equals(clean)) {
+            title = "Профиль и значки";
+            row = DriggyUiTheme.makeNavRow(this, spec, DriggyUiTheme.IconKind.STAR,
+                    title, "Видимость и главный значок", null,
+                    unavailableIfPatchBroken("badges"), false,
+                    new View.OnClickListener() {
+                        @Override public void onClick(View v) { navigateTo(PAGE_PROFILE, ""); }
+                    });
+        } else if ("uid_finder".equals(clean)) {
+            title = "Посмотреть номер аккаунта";
+            row = DriggyUiTheme.makeActionRow(this, spec, DriggyUiTheme.IconKind.UID,
+                    title, "Копирование номера профиля", "Открыть", false,
+                    unavailableIfPatchBroken("badges"), false,
+                    new View.OnClickListener() {
+                        @Override public void onClick(View v) { openAccountNumberSheet(); }
+                    });
+        } else if ("backup_export".equals(clean)) {
+            title = "Экспорт настроек";
+            row = DriggyUiTheme.makeActionRow(this, spec, DriggyUiTheme.IconKind.DOWNLOAD,
+                    title, "Сохранить резервную копию", "Сохранить", false, null, false,
+                    new View.OnClickListener() {
+                        @Override public void onClick(View v) { showBackupExportCompositionDialog(); }
+                    });
+        } else if ("backup_import".equals(clean)) {
+            title = "Импорт настроек";
+            row = DriggyUiTheme.makeActionRow(this, spec, DriggyUiTheme.IconKind.REFRESH,
+                    title, "Восстановить из файла", "Выбрать", false, null, false,
+                    new View.OnClickListener() {
+                        @Override public void onClick(View v) { launchBackupImportPicker(); }
+                    });
+        } else if ("no_watermark".equals(clean)) {
+            return boolToggleForFav(DriggyUiTheme.IconKind.DOWNLOAD, DriggyConfig.KEY_NO_WATERMARK, true,
+                    "Без водяного знака", unavailableIfPatchBroken("download-no-watermark"), clean);
+        } else if ("always_save".equals(clean)) {
+            return boolToggleForFav(DriggyUiTheme.IconKind.SLIDERS, DriggyConfig.KEY_ALWAYS_SAVE, true,
+                    "Выбор качества перед загрузкой", unavailableIfPatchBroken("download-no-watermark"), clean);
+        } else if ("speed_lock".equals(clean)) {
+            return boolToggleForFav(DriggyUiTheme.IconKind.SPEED, DriggyConfig.KEY_SPEED_LOCK, true,
+                    "Ускорение по удержанию", unavailableIfPatchBroken("player-enhancements"), clean);
+        } else if ("speed_cancel".equals(clean)) {
+            title = "Чувствительность отмены";
+            int lvl = DriggyConfig.speedCancelLevel();
+            String val = lvl == 0 ? "Меньше" : (lvl == 2 ? "Больше" : "Средне");
+            row = DriggyUiTheme.makeNavRow(this, spec, DriggyUiTheme.IconKind.SPEED,
+                    title, "Сила свайпа вниз для отмены ускорения", val,
+                    unavailableIfPatchBroken("player-enhancements"), false,
+                    new View.OnClickListener() {
+                        @Override public void onClick(View v) { navigateTo(PAGE_PLAYBACK, "speed_cancel"); }
+                    });
+        } else if ("seekbar".equals(clean)) {
+            return boolToggleForFav(DriggyUiTheme.IconKind.PLAY, DriggyConfig.KEY_ALWAYS_SEEKBAR, true,
+                    "Перемотка на любом видео", unavailableIfPatchBroken("player-enhancements"), clean);
+        } else if ("chapters".equals(clean)) {
+            return boolToggleForFav(DriggyUiTheme.IconKind.CHAPTERS, DriggyConfig.KEY_VIDEO_CHAPTERS, true,
+                    "Части видео на полосе перемотки", unavailableIfPatchBroken("player-enhancements"), clean);
+        } else if ("chapters_editor".equals(clean) && BadgeHook.isCurrentUserTesterOrDeveloper(this)) {
+            title = "Редактор частей видео";
+            row = DriggyUiTheme.makeNavRow(this, spec, DriggyUiTheme.IconKind.CHAPTERS,
+                    title, DriggyConfig.chaptersEditorEnabled() ? "Вкл" : "Выкл", null,
+                    unavailableIfPatchBroken("share-report-ad"), false,
+                    new View.OnClickListener() {
+                        @Override public void onClick(View v) { navigateTo(PAGE_PLAYBACK, "chapters_editor"); }
+                    });
+        } else if ("mute_start".equals(clean)) {
+            return boolToggleForFav(DriggyUiTheme.IconKind.MUTE, DriggyConfig.KEY_MUTE_ON_START, false,
+                    "Запуск без звука", null, clean);
+        } else if ("double_like".equals(clean)) {
+            return boolToggleForFav(DriggyUiTheme.IconKind.HEART_OFF, DriggyConfig.KEY_ANTI_DOUBLE_LIKE, false,
+                    "Защита от случайного лайка", unavailableIfPatchBroken("player-enhancements"), clean);
+        } else if ("pause_search".equals(clean)) {
+            return boolToggleForFav(DriggyUiTheme.IconKind.SEARCH, DriggyConfig.KEY_HIDE_PAUSE_SEARCH, false,
+                    "Скрыть поиск на паузе", unavailableIfPatchBroken("player-enhancements"), clean);
+        } else if ("hide_ads".equals(clean)) {
+            return boolToggleForFav(DriggyUiTheme.IconKind.SHIELD, DriggyConfig.KEY_HIDE_ADS, true,
+                    "Скрывать рекламу", unavailableIfPatchBroken("feed-filter"), clean);
+        } else if ("hide_ai".equals(clean)) {
+            return boolToggleForFav(DriggyUiTheme.IconKind.EYE_OFF, DriggyConfig.KEY_HIDE_AI_CONTENT, false,
+                    "Скрывать ролики от ИИ", unavailableIfPatchBroken("feed-filter"), clean);
+        } else if ("hide_live_btn".equals(clean)) {
+            return boolToggleForFav(DriggyUiTheme.IconKind.LIVE, DriggyConfig.KEY_HIDE_LIVE, false,
+                    "Скрыть кнопку LIVE", unavailableIfPatchBroken("feed-filter"), clean);
+        } else if ("hide_top_live".equals(clean)) {
+            return boolToggleForFav(DriggyUiTheme.IconKind.LIVE, DriggyConfig.KEY_HIDE_TOP_LIVE, false,
+                    "Скрывать эфиры в ленте", unavailableIfPatchBroken("feed-filter"), clean);
+        } else if ("hide_shop".equals(clean)) {
+            return boolToggleForFav(DriggyUiTheme.IconKind.INFO, DriggyConfig.KEY_HIDE_SHOP, false,
+                    "Скрывать магазин", unavailableIfPatchBroken("feed-filter"), clean);
+        } else if ("hide_photos".equals(clean)) {
+            return boolToggleForFav(DriggyUiTheme.IconKind.PHOTO, DriggyConfig.KEY_HIDE_PHOTOS, false,
+                    "Скрывать фоторежим", unavailableIfPatchBroken("feed-filter"), clean);
+        } else if ("hide_short".equals(clean)) {
+            return boolToggleForFav(DriggyUiTheme.IconKind.CLIP_SHORT, DriggyConfig.KEY_HIDE_SHORT_CLIPS, false,
+                    "Скрывать короткие клипы", unavailableIfPatchBroken("feed-filter"), clean);
+        } else if ("hide_reposts".equals(clean)) {
+            return boolToggleForFav(DriggyUiTheme.IconKind.REPOST, DriggyConfig.KEY_HIDE_REPOSTS, false,
+                    "Скрывать репосты", unavailableIfPatchBroken("feed-filter"), clean);
+        } else if ("hide_autodub".equals(clean)) {
+            return boolToggleForFav(DriggyUiTheme.IconKind.MIC, DriggyConfig.KEY_HIDE_AUTO_DUB, false,
+                    "Отключить автоперевод речи", unavailableIfPatchBroken("feed-filter"), clean);
+        } else if ("report_ad_share".equals(clean) || "ad_dataset".equals(clean)) {
+            title = "report_ad_share".equals(clean) ? "Кнопка «Сообщить о рекламе»" : "Помогать фильтру рекламы";
+            row = DriggyUiTheme.makeNavRow(this, spec, DriggyUiTheme.IconKind.SHIELD,
+                    title, "Настройка в разделе «Лента и фильтры»", null,
+                    (!ShareHook.isSupported(this) || unavailableIfPatchBroken("share-report-ad") != null)
+                            ? ("Не работает в этой версии TikTok (" + DriggyUiTheme.resolveTikTokVersion(this) + ")") : null,
+                    false,
+                    new View.OnClickListener() {
+                        @Override public void onClick(View v) { navigateTo(PAGE_FEED, clean); }
+                    });
+        } else if ("focus_timer".equals(clean)) {
+            title = "Таймер перерыва в ленте";
+            int fm = DriggyConfig.focusLimitMinutes();
+            row = DriggyUiTheme.makeNavRow(this, spec, DriggyUiTheme.IconKind.TIMER,
+                    title, "Напоминание отдохнуть от ленты",
+                    fm == 0 ? "Выкл" : (fm + " мин"), null, false,
+                    new View.OnClickListener() {
+                        @Override public void onClick(View v) { navigateTo(PAGE_FEED, "focus_timer"); }
+                    });
+        } else if ("theme_selector".equals(clean)) {
+            title = "Тема настроек";
+            row = DriggyUiTheme.makeNavRow(this, spec, DriggyUiTheme.IconKind.PALETTE,
+                    title, "Стандартная или Material You",
+                    DriggyConfig.uiThemeMode() == DriggyConfig.THEME_MATERIAL_YOU ? "Material You" : "Стандартная",
+                    null, false,
+                    new View.OnClickListener() {
+                        @Override public void onClick(View v) { navigateTo(PAGE_APPEARANCE, "theme_selector"); }
+                    });
+        } else if ("ui_font".equals(clean)) {
+            title = "Шрифт интерфейса";
+            row = DriggyUiTheme.makeNavRow(this, spec, DriggyUiTheme.IconKind.SLIDERS,
+                    title, "Встроенные и .ttf / .otf", DriggyFontManager.currentFontLabel(),
+                    null, false,
+                    new View.OnClickListener() {
+                        @Override public void onClick(View v) { navigateTo(PAGE_FONTS, ""); }
+                    });
+        } else if ("amoled".equals(clean) || "dynamic_accent".equals(clean) || "custom_color".equals(clean)) {
+            title = "amoled".equals(clean) ? "Чистый чёрный фон"
+                    : ("dynamic_accent".equals(clean) ? "Цвета из обоев" : "Свой цвет");
+            row = DriggyUiTheme.makeNavRow(this, spec, DriggyUiTheme.IconKind.PALETTE,
+                    title, "Доступно в «Оформлении»", null, null, false,
+                    new View.OnClickListener() {
+                        @Override public void onClick(View v) { navigateTo(PAGE_APPEARANCE, clean); }
+                    });
+        } else if ("disguise".equals(clean)) {
+            title = "Обычный значок и название TikTok";
+            row = DriggyUiTheme.makeNavRow(this, spec, DriggyUiTheme.IconKind.DISGUISE,
+                    title, DriggyConfig.disguiseAsTikTok() ? "Как в TikTok" : "Driggy", null,
+                    null, false,
+                    new View.OnClickListener() {
+                        @Override public void onClick(View v) { navigateTo(PAGE_APPEARANCE, "disguise"); }
+                    });
+        } else if ("clean_links".equals(clean)) {
+            return boolToggleForFav(DriggyUiTheme.IconKind.LINK, DriggyConfig.KEY_CLEAN_SHARE_LINKS, true,
+                    "Чистые ссылки", unavailableIfPatchBroken("privacy-and-comments"), clean);
+        } else if ("copy_comments".equals(clean)) {
+            return boolToggleForFav(DriggyUiTheme.IconKind.COPY, DriggyConfig.KEY_COPY_COMMENTS, true,
+                    "Копировать комментарии", unavailableIfPatchBroken("privacy-and-comments"), clean);
+        } else if ("comment_repost".equals(clean)) {
+            return boolToggleForFav(DriggyUiTheme.IconKind.REPOST, DriggyConfig.KEY_COMMENT_REPOST, true,
+                    "Делиться комментарием", unavailableIfPatchBroken("privacy-and-comments"), clean);
+        } else if ("voice_ru".equals(clean)) {
+            title = "Русский голосовой поиск";
+            row = DriggyUiTheme.makeNavRow(this, spec, DriggyUiTheme.IconKind.MIC,
+                    title, DriggyConfig.russianVoiceSearch() ? "Вкл" : "Выкл", null,
+                    unavailableIfPatchBroken("voice-search-ru"), false,
+                    new View.OnClickListener() {
+                        @Override public void onClick(View v) { navigateTo(PAGE_EXTRA, "voice_ru"); }
+                    });
+        } else if ("new_emojis".equals(clean)) {
+            return boolToggleForFav(DriggyUiTheme.IconKind.SMILE, DriggyConfig.KEY_TIKTOK_NEW_EMOJIS, true,
+                    "Дополнительные эмодзи", unavailableIfPatchBroken("feed-filter"), clean);
+        } else if ("privacy_data".equals(clean)) {
+            title = "Что мы храним и отправляем";
+            row = DriggyUiTheme.makeNavRow(this, spec, DriggyUiTheme.IconKind.PRIVACY,
+                    title, "Отправки и удаление данных", null, null, false,
+                    new View.OnClickListener() {
+                        @Override public void onClick(View v) { navigateTo(PAGE_PRIVACY_DATA, ""); }
+                    });
+        } else if ("whats_new".equals(clean)) {
+            title = "Что изменилось";
+            row = DriggyUiTheme.makeActionRow(this, spec, DriggyUiTheme.IconKind.INFO,
+                    title, "Версия " + DRIGGY_VERSION, "Открыть", false, null, false,
+                    new View.OnClickListener() {
+                        @Override public void onClick(View v) { DriggyChangelog.showDialog(DriggySettingsActivity.this, spec); }
+                    });
+        }
+        if (row != null) {
+            attachFav(row, title, clean, true);
+        }
+        return row;
+    }
+
+    private LinearLayout boolToggleForFav(
+            DriggyUiTheme.IconKind icon,
+            final String key,
+            boolean defValue,
+            String title,
+            String unavailableReason,
+            String favoriteId
+    ) {
+        LinearLayout row = DriggyUiTheme.makeToggleRow(
+                this,
+                spec,
+                icon,
+                title,
+                null,
+                DriggyConfig.getBool(key, defValue),
+                unavailableReason,
+                false,
+                null,
+                new DriggyUiTheme.ToggleListener() {
+                    @Override
+                    public void onChanged(boolean checked) {
+                        DriggyConfig.setBool(key, checked);
+                        onSettingChanged(key, checked);
+                        if (currentPage == PAGE_HOME) {
+                            rebuildScreen(true);
+                        }
+                    }
+                }
+        );
+        attachFav(row, title, favoriteId, true);
+        return row;
+    }
+
     private LinearLayout boolToggle(
             DriggyUiTheme.IconKind icon,
             final String key,
@@ -2418,7 +3720,7 @@ public final class DriggySettingsActivity extends Activity {
             String unavailableReason,
             String highlightId
     ) {
-        return DriggyUiTheme.makeToggleRow(
+        LinearLayout row = DriggyUiTheme.makeToggleRow(
                 this,
                 spec,
                 icon,
@@ -2436,6 +3738,8 @@ public final class DriggySettingsActivity extends Activity {
                     }
                 }
         );
+        attachFav(row, title, highlightId, false);
+        return row;
     }
 
     private LinearLayout boolToggleWithConsent(
@@ -2451,7 +3755,7 @@ public final class DriggySettingsActivity extends Activity {
             String unavailableReason,
             String highlightId
     ) {
-        return DriggyUiTheme.makeToggleRow(
+        LinearLayout row = DriggyUiTheme.makeToggleRow(
                 this,
                 spec,
                 icon,
@@ -2493,6 +3797,8 @@ public final class DriggySettingsActivity extends Activity {
                     }
                 }
         );
+        attachFav(row, title, highlightId, false);
+        return row;
     }
 
     private void onSettingChanged(String key, boolean checked) {
@@ -2552,98 +3858,151 @@ public final class DriggySettingsActivity extends Activity {
         return DriggyUiTheme.dp(this, value);
     }
 
-    private static final class SearchEntry {
+    static final class SearchEntry {
         final int page;
         final String pageName;
         final String highlightId;
         final DriggyUiTheme.IconKind icon;
         final String title;
         final String subtitle;
+        final String keywords;
 
-        SearchEntry(int page, String pageName, String highlightId, DriggyUiTheme.IconKind icon, String title, String subtitle) {
+        SearchEntry(int page, String pageName, String highlightId, DriggyUiTheme.IconKind icon,
+                    String title, String subtitle, String keywords) {
             this.page = page;
             this.pageName = pageName;
             this.highlightId = highlightId;
             this.icon = icon;
             this.title = title;
             this.subtitle = subtitle;
+            this.keywords = keywords == null ? "" : keywords;
         }
     }
 
+    static List<SearchEntry> filterSearchEntries(List<SearchEntry> entries, String query) {
+        List<SearchEntry> out = new ArrayList<SearchEntry>();
+        if (entries == null || query == null) return out;
+        String q = query.trim().toLowerCase(Locale.ROOT);
+        if (q.isEmpty()) return out;
+        for (SearchEntry entry : entries) {
+            if (entry == null) continue;
+            String hay = (entry.title + " " + entry.subtitle + " " + entry.pageName + " " + entry.keywords)
+                    .toLowerCase(Locale.ROOT);
+            if (hay.contains(q)) {
+                out.add(entry);
+            }
+        }
+        return out;
+    }
+
     private List<SearchEntry> buildSearchIndex() {
+        return buildStaticSearchIndex(BadgeHook.isCurrentUserTesterOrDeveloper(this));
+    }
+
+    static List<SearchEntry> buildStaticSearchIndex(boolean includeTesterItems) {
         List<SearchEntry> list = new ArrayList<SearchEntry>();
         list.add(new SearchEntry(PAGE_GENERAL, "Основное", "region", DriggyUiTheme.IconKind.GLOBE,
-                "Регион", "Выбор страны показа ленты"));
+                "Регион", "Показывает ленту выбранной страны без смены аккаунта", "страна регион"));
         list.add(new SearchEntry(PAGE_GENERAL, "Основное", "profile", DriggyUiTheme.IconKind.STAR,
-                "Профиль и значки", "Видимость и главный значок аккаунта"));
+                "Профиль и значки", "Видимость значков рядом с именем и выбор главного значка", "профиль значок"));
         list.add(new SearchEntry(PAGE_GENERAL, "Основное", "uid_finder", DriggyUiTheme.IconKind.UID,
-                "Посмотреть номер аккаунта", "Копирование номера профиля"));
+                "Посмотреть номер аккаунта", "Показывает ваш номер аккаунта и просмотренных профилей для копирования", "id uid аккаунт"));
+        list.add(new SearchEntry(PAGE_GENERAL, "Основное", "backup_export", DriggyUiTheme.IconKind.DOWNLOAD,
+                "Экспорт настроек", "Покажет состав копии и сохранит тему, регион, шрифт и фильтры в локальный файл", "резервная копия бэкап сохранить"));
+        list.add(new SearchEntry(PAGE_GENERAL, "Основное", "backup_import", DriggyUiTheme.IconKind.REFRESH,
+                "Импорт настроек", "Перед восстановлением покажет дату создания, версию и список изменений", "резервная копия бэкап восстановить"));
+        list.add(new SearchEntry(PAGE_GENERAL, "Основное", "reset_all", DriggyUiTheme.IconKind.DELETE,
+                "Сбросить все настройки", "Возвращает все разделы, регион и избранное к исходным значениям. Значки, огоньки и согласия сохранятся.", "общий сброс по умолчанию"));
 
         list.add(new SearchEntry(PAGE_PLAYBACK, "Скачивание и плеер", "no_watermark", DriggyUiTheme.IconKind.DOWNLOAD,
-                "Без водяного знака", "Скачивать ролики без логотипа TikTok"));
+                "Без водяного знака", "Скачивает ролики без логотипа TikTok", "скачать загрузка логотип"));
         list.add(new SearchEntry(PAGE_PLAYBACK, "Скачивание и плеер", "always_save", DriggyUiTheme.IconKind.SLIDERS,
-                "Выбор качества перед загрузкой", "Видео высокого, среднего, низкого качества или только звук"));
+                "Выбор качества перед загрузкой", "Показывает выбор высокого, среднего, низкого качества или только звука", "качество звук скачать"));
         list.add(new SearchEntry(PAGE_PLAYBACK, "Скачивание и плеер", "speed_lock", DriggyUiTheme.IconKind.SPEED,
-                "Ускорение по удержанию", "Ускорение видео в обычном плеере"));
+                "Ускорение по удержанию", "Сохраняет ускорение при удержании в обычном плеере", "скорость 2x плеер"));
         list.add(new SearchEntry(PAGE_PLAYBACK, "Скачивание и плеер", "speed_cancel", DriggyUiTheme.IconKind.SPEED,
-                "Чувствительность отмены", "Меньше, средне или больше для сдвига пальца вниз"));
+                "Чувствительность отмены", "Насколько сильно нужно сдвинуть палец вниз, чтобы отменить ускорение", "меньше средне больше свайп"));
         list.add(new SearchEntry(PAGE_PLAYBACK, "Скачивание и плеер", "seekbar", DriggyUiTheme.IconKind.PLAY,
-                "Перемотка на любом видео", "Полоса перемотки для коротких видео"));
+                "Перемотка на любом видео", "Показывает полосу перемотки даже на самых коротких роликах", "ползунок полоса"));
         list.add(new SearchEntry(PAGE_PLAYBACK, "Скачивание и плеер", "chapters", DriggyUiTheme.IconKind.CHAPTERS,
-                "Части видео", "Точки разделения на полосе перемотки"));
+                "Части видео на полосе перемотки", "Показывает точки перехода к моментам ролика. Список роликов обновляется не чаще раза в 30 минут", "оглавление главы"));
+        if (includeTesterItems) {
+            list.add(new SearchEntry(PAGE_PLAYBACK, "Скачивание и плеер", "chapters_editor", DriggyUiTheme.IconKind.CHAPTERS,
+                    "Редактор частей видео (для тестеров)", "Позволяет делить ролик на части вручную или через ИИ", "тестер разбиение"));
+        }
         list.add(new SearchEntry(PAGE_PLAYBACK, "Скачивание и плеер", "mute_start", DriggyUiTheme.IconKind.MUTE,
-                "Запуск без звука", "Тихий старт при открытии TikTok"));
+                "Запуск без звука", "Выключает громкость мультимедиа при открытии TikTok", "тихо громкость звук"));
         list.add(new SearchEntry(PAGE_PLAYBACK, "Скачивание и плеер", "double_like", DriggyUiTheme.IconKind.HEART_OFF,
-                "Защита от случайного лайка", "Убирает лайк двойным касанием"));
+                "Защита от случайного лайка", "Отключает лайк двойным нажатием на видео", "лайк касание"));
         list.add(new SearchEntry(PAGE_PLAYBACK, "Скачивание и плеер", "pause_search", DriggyUiTheme.IconKind.SEARCH,
-                "Скрыть поиск на паузе", "Кнопка поиска на паузе"));
+                "Скрыть поиск на паузе", "Убирает кнопку поиска, когда вы ставите ролик на паузу", "пауза лупа"));
+        list.add(new SearchEntry(PAGE_PLAYBACK, "Скачивание и плеер", "reset_playback", DriggyUiTheme.IconKind.REFRESH,
+                "Сбросить скачивание и плеер", "Вернёт стандартные параметры загрузки и ускорения", "сброс плеера"));
 
         list.add(new SearchEntry(PAGE_FEED, "Лента и фильтры", "hide_ads", DriggyUiTheme.IconKind.SHIELD,
-                "Скрывать рекламу", "Автоматический пропуск рекламных видео"));
+                "Скрывать рекламу", "Автоматически пропускает рекламные ролики в ленте", "реклама пропуск"));
         list.add(new SearchEntry(PAGE_FEED, "Лента и фильтры", "hide_ai", DriggyUiTheme.IconKind.EYE_OFF,
-                "Скрывать ролики от ИИ", "Пропуск видео с пометкой ИИ"));
+                "Скрывать ролики от ИИ", "Пропускает видео, которые TikTok пометил как созданные с помощью ИИ", "нейросеть ии"));
         list.add(new SearchEntry(PAGE_FEED, "Лента и фильтры", "hide_live_btn", DriggyUiTheme.IconKind.LIVE,
-                "Скрыть кнопку LIVE", "Кнопка прямых эфиров"));
+                "Скрыть кнопку LIVE", "Убирает кнопку прямых эфиров на главном экране", "эфир кнопка"));
         list.add(new SearchEntry(PAGE_FEED, "Лента и фильтры", "hide_top_live", DriggyUiTheme.IconKind.LIVE,
-                "Скрывать эфиры в ленте", "Прямые трансляции"));
-        list.add(new SearchEntry(PAGE_FEED, "Лента и фильтры", "hide_photos", DriggyUiTheme.IconKind.PHOTO,
-                "Скрывать фоторежим", "Фотокарусели в ленте"));
-        list.add(new SearchEntry(PAGE_FEED, "Лента и фильтры", "hide_short", DriggyUiTheme.IconKind.CLIP_SHORT,
-                "Скрывать короткие клипы", "Видео короче 5 секунд"));
-        list.add(new SearchEntry(PAGE_FEED, "Лента и фильтры", "hide_reposts", DriggyUiTheme.IconKind.REPOST,
-                "Скрывать репосты", "Чужие репосты в ленте"));
-        list.add(new SearchEntry(PAGE_FEED, "Лента и фильтры", "hide_autodub", DriggyUiTheme.IconKind.MIC,
-                "Отключить автоперевод речи", "Оригинальный звук"));
+                "Скрывать эфиры в ленте", "Автоматически перелистывает прямые трансляции", "трансляция эфир"));
         list.add(new SearchEntry(PAGE_FEED, "Лента и фильтры", "hide_shop", DriggyUiTheme.IconKind.INFO,
-                "Скрывать магазин", "Товары и вкладка покупок"));
+                "Скрывать магазин", "Убирает кнопки и вкладку покупок TikTok", "товары покупки"));
+        list.add(new SearchEntry(PAGE_FEED, "Лента и фильтры", "hide_photos", DriggyUiTheme.IconKind.PHOTO,
+                "Скрывать фоторежим", "Пропускает публикации с набором фотографий", "фото карусель"));
+        list.add(new SearchEntry(PAGE_FEED, "Лента и фильтры", "hide_short", DriggyUiTheme.IconKind.CLIP_SHORT,
+                "Скрывать короткие клипы", "Пропускает видео короче 5 секунд", "короткие 5 секунд"));
+        list.add(new SearchEntry(PAGE_FEED, "Лента и фильтры", "hide_reposts", DriggyUiTheme.IconKind.REPOST,
+                "Скрывать репосты", "Убирает чужие репосты из общей ленты", "репост"));
+        list.add(new SearchEntry(PAGE_FEED, "Лента и фильтры", "hide_autodub", DriggyUiTheme.IconKind.MIC,
+                "Отключить автоперевод речи", "Оставляет оригинальную звуковую дорожку вместо дубляжа", "дубляж перевод звук"));
         list.add(new SearchEntry(PAGE_FEED, "Лента и фильтры", "report_ad_share", DriggyUiTheme.IconKind.SHIELD,
-                "Кнопка «Сообщить о рекламе»", "Отправка фрагмента на проверку"));
+                "Кнопка «Сообщить о рекламе»", "В меню «Поделиться» можно вырезать фрагмент для проверки. Отрывок уйдёт через сервер Driggy в сервис Google и не сохранится.", "пожаловаться поделиться"));
         list.add(new SearchEntry(PAGE_FEED, "Лента и фильтры", "ad_dataset", DriggyUiTheme.IconKind.CHECK,
-                "Помогать улучшать фильтр рекламы", "Сохранять только время отрезка и итог"));
+                "Помогать улучшать фильтр рекламы", "Сохраняет на сервере Driggy только время рекламного отрезка и итог проверки", "обучение фильтр"));
         list.add(new SearchEntry(PAGE_FEED, "Лента и фильтры", "focus_timer", DriggyUiTheme.IconKind.TIMER,
-                "Таймер перерыва в ленте", "Напоминание отдохнуть от ленты"));
+                "Таймер перерыва в ленте", "Напомнит отдохнуть, если вы долго смотрите ленту подряд", "отдых фокус минуты"));
+        list.add(new SearchEntry(PAGE_FEED, "Лента и фильтры", "reset_feed", DriggyUiTheme.IconKind.REFRESH,
+                "Сбросить настройки ленты", "Вернёт стандартные фильтры ленты и выключит таймер перерыва", "сброс ленты"));
 
         list.add(new SearchEntry(PAGE_STREAKS, "Огоньки", "", DriggyUiTheme.IconKind.FLAME,
-                "Автопродление огоньков", "Стикеры, время отправки, личные и групповые чаты"));
+                "Автопродление огоньков", "Выбор стикера, время отправки, личные и групповые чаты", "огонек серия стикер время"));
 
+        list.add(new SearchEntry(PAGE_APPEARANCE, "Оформление", "theme_selector", DriggyUiTheme.IconKind.PALETTE,
+                "Тема настроек и предпросмотр", "Стандартная или Material You с просмотром реальных экранов перед применением", "тема оформление предпросмотр"));
+        list.add(new SearchEntry(PAGE_APPEARANCE, "Оформление", "ui_font", DriggyUiTheme.IconKind.SLIDERS,
+                "Шрифт интерфейса", "Встроенные стили или свой файл .ttf / .otf только для экранов Driggy", "шрифт текст ttf otf засечками узкий печатный"));
+        list.add(new SearchEntry(PAGE_FONTS, "Шрифт интерфейса", "", DriggyUiTheme.IconKind.OPEN_IN_NEW,
+                "Выбрать файл шрифта (.ttf или .otf)", "Встроенные шрифты и импорт файла шрифта с предпросмотром", "шрифт файл ttf otf"));
         list.add(new SearchEntry(PAGE_APPEARANCE, "Оформление", "amoled", DriggyUiTheme.IconKind.PALETTE,
-                "Тема и цвета", "Стандартная, Material You, чёрный фон, свой цвет"));
+                "Чистый чёрный фон в тёмной теме", "Подходит для экранов с глубоким чёрным (в теме Material You)", "черный тёмная"));
+        list.add(new SearchEntry(PAGE_APPEARANCE, "Оформление", "dynamic_accent", DriggyUiTheme.IconKind.PALETTE,
+                "Цвета из обоев", "Подбирает палитру автоматически под ваши обои на Android 12+", "акцент обои динамический"));
+        list.add(new SearchEntry(PAGE_APPEARANCE, "Оформление", "custom_color", DriggyUiTheme.IconKind.PALETTE,
+                "Свой цвет", "Укажите точный код цвета, например #FE2C55", "акцент палитра цвет"));
         list.add(new SearchEntry(PAGE_APPEARANCE, "Оформление", "disguise", DriggyUiTheme.IconKind.DISGUISE,
-                "Обычный значок и название TikTok", "Маскировка на рабочем столе"));
+                "Обычный значок и название TikTok", "Меняет иконку «Driggy» на рабочем столе на стандартную «TikTok»", "иконка маскировка рабочий стол"));
+        list.add(new SearchEntry(PAGE_APPEARANCE, "Оформление", "reset_appearance", DriggyUiTheme.IconKind.REFRESH,
+                "Сбросить оформление", "Вернёт стандартную тему, цвета и шрифт по умолчанию", "сброс темы шрифта"));
 
         list.add(new SearchEntry(PAGE_EXTRA, "Дополнительно", "clean_links", DriggyUiTheme.IconKind.LINK,
-                "Чистые ссылки", "Удаление меток отслеживания"));
+                "Чистые ссылки", "Удаляет лишние параметры отслеживания при копировании и отправке ссылок", "ссылка метки"));
         list.add(new SearchEntry(PAGE_EXTRA, "Дополнительно", "copy_comments", DriggyUiTheme.IconKind.COPY,
-                "Копировать комментарии", "Копирование текста"));
+                "Копировать комментарии", "Позволяет копировать текст любого комментария", "комментарий буфер"));
         list.add(new SearchEntry(PAGE_EXTRA, "Дополнительно", "comment_repost", DriggyUiTheme.IconKind.REPOST,
-                "Делиться комментарием", "Отправка комментария"));
+                "Делиться комментарием", "Отправляет текст комментария через системное меню «Поделиться»", "комментарий репост"));
         list.add(new SearchEntry(PAGE_EXTRA, "Дополнительно", "voice_ru", DriggyUiTheme.IconKind.MIC,
-                "Русский голосовой поиск", "Распознавание русской речи"));
+                "Русский голосовой поиск", "Запись вашего голоса (до 12 секунд) отправляется через сервер Driggy в сервис Google для распознавания речи", "голос микрофон поиск"));
         list.add(new SearchEntry(PAGE_EXTRA, "Дополнительно", "new_emojis", DriggyUiTheme.IconKind.SMILE,
-                "Дополнительные эмодзи", "Новые встроенные эмодзи TikTok"));
+                "Дополнительные эмодзи", "Включает набор новых встроенных эмодзи TikTok (нужен перезапуск приложения)", "эмодзи смайлы"));
+        list.add(new SearchEntry(PAGE_EXTRA, "Дополнительно", "reset_extra", DriggyUiTheme.IconKind.REFRESH,
+                "Сбросить дополнительные настройки", "Вернёт ссылки, комментарии, эмодзи и голосовой поиск к значениям по умолчанию", "сброс дополнительно"));
 
+        list.add(new SearchEntry(PAGE_ABOUT, "О Driggy", "whats_new", DriggyUiTheme.IconKind.INFO,
+                "Что изменилось", "Короткий список нововведений версии " + DRIGGY_VERSION, "обновление изменения ченджлог"));
         list.add(new SearchEntry(PAGE_ABOUT, "О Driggy", "privacy_data", DriggyUiTheme.IconKind.PRIVACY,
-                "Что мы храним и отправляем", "Удалить мои данные, версии и лицензия"));
+                "Что мы храним и отправляем", "Честный список всех отправок на сервер и удаление ваших данных", "приватность данные удалить"));
         return list;
     }
 }

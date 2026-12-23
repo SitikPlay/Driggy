@@ -11,7 +11,9 @@ import android.app.Activity;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
 import android.os.Bundle;
+import android.text.Layout;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -35,6 +37,7 @@ public final class DriggyRegionActivity extends Activity {
     private DriggyUiTheme.Spec spec;
     private String activeIso;
     private String searchQuery = "";
+    private Object backCallbackToken;
     private final List<RegionCatalog.RegionEntry> filtered = new ArrayList<RegionCatalog.RegionEntry>();
     private RegionAdapter adapter;
     private final Runnable themeObserver = new Runnable() {
@@ -56,8 +59,19 @@ public final class DriggyRegionActivity extends Activity {
                     : android.R.style.Theme_Material_Light_NoActionBar);
             super.onCreate(savedInstanceState);
 
-            activeIso = DriggyConfig.regionIso();
+            if (savedInstanceState != null) {
+                activeIso = savedInstanceState.getString("active_iso", DriggyConfig.regionIso());
+                searchQuery = savedInstanceState.getString("search_query", "");
+            } else {
+                activeIso = DriggyConfig.regionIso();
+            }
             DriggyUiTheme.addThemeListener(themeObserver);
+            backCallbackToken = DriggyUiTheme.registerPredictiveBack(this, new Runnable() {
+                @Override
+                public void run() {
+                    handleBackPressed();
+                }
+            });
             renderScreen();
         } catch (Throwable t) {
             Log.e("DriggyUI", "Ошибка инициализации экрана выбора региона", t);
@@ -69,9 +83,30 @@ public final class DriggyRegionActivity extends Activity {
     }
 
     @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putString("active_iso", activeIso != null ? activeIso : "");
+        outState.putString("search_query", searchQuery != null ? searchQuery : "");
+    }
+
+    @Override
     protected void onDestroy() {
+        DriggyUiTheme.unregisterPredictiveBack(this, backCallbackToken);
+        backCallbackToken = null;
         DriggyUiTheme.removeThemeListener(themeObserver);
         super.onDestroy();
+    }
+
+    @Override
+    public void onBackPressed() {
+        handleBackPressed();
+    }
+
+    private void handleBackPressed() {
+        DriggyMd3.hideSoftInput(getWindow() != null ? getWindow().getDecorView() : null);
+        setResult(RESULT_CANCELED);
+        finish();
+        overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out);
     }
 
     private void renderScreen() {
@@ -123,10 +158,12 @@ public final class DriggyRegionActivity extends Activity {
 
         root.addView(listView, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        DriggyUiTheme.applySelectedFont(this, root);
         setContentView(root);
     }
 
     private void selectRegion(RegionCatalog.RegionEntry picked) {
+        DriggyMd3.hideSoftInput(getWindow() != null ? getWindow().getDecorView() : null);
         DriggyConfig.setRegionCountry(picked.iso);
         setResult(RESULT_OK);
         finish();
@@ -155,7 +192,7 @@ public final class DriggyRegionActivity extends Activity {
         backWrap.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                finish();
+                handleBackPressed();
             }
         });
         bar.addView(backWrap, new LinearLayout.LayoutParams(dp(48), dp(48)));
@@ -183,6 +220,7 @@ public final class DriggyRegionActivity extends Activity {
             TextView resetBtn = DriggyUiTheme.makeTonalButton(this, spec, "Сбросить", new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
+                    DriggyMd3.hideSoftInput(getWindow() != null ? getWindow().getDecorView() : null);
                     DriggyConfig.setRegionEnabled(false);
                     setResult(RESULT_OK);
                     finish();
@@ -244,7 +282,7 @@ public final class DriggyRegionActivity extends Activity {
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setMinimumHeight(dp(56));
             row.setPadding(dp(14), dp(10), dp(14), dp(10));
-            row.setBackground(DriggyUiTheme.makeGroupedRowBackground(
+            row.setBackground(DriggyUiTheme.makeGroupedRowRippleBackground(
                     DriggyRegionActivity.this,
                     spec,
                     position,
@@ -276,6 +314,9 @@ public final class DriggyRegionActivity extends Activity {
             name.setTextColor(selected ? spec.onPrimaryContainer : spec.text);
             name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
             name.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            if (Build.VERSION.SDK_INT >= 23) {
+                name.setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE);
+            }
             col.addView(name);
 
             TextView meta = new TextView(DriggyRegionActivity.this);

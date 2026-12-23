@@ -12,6 +12,7 @@ import android.app.Activity;
 import android.app.Application;
 import android.content.Context;
 import android.content.Intent;
+import android.net.Uri;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.media.AudioManager;
@@ -43,11 +44,18 @@ public final class DriggySettingsInjector implements Application.ActivityLifecyc
     public static final String TIKTOK_SETTINGS_ACTIVITY =
             "com.ss.android.ugc.aweme.setting.ui.SettingContainerActivity";
     private static final String MAIN_ACTIVITY = "com.ss.android.ugc.aweme.main.MainActivity";
+    private static final String SPLASH_ACTIVITY = "com.ss.android.ugc.aweme.splash.SplashActivity";
+
+    private static boolean isMainLaunchActivity(String className) {
+        return MAIN_ACTIVITY.equals(className) || SPLASH_ACTIVITY.equals(className);
+    }
 
     private static final int TAG_WATCHED = 0x44524948; // "DRIH"
     private static volatile WeakReference<Activity> activeSettingsRef = new WeakReference<Activity>(null);
     private static volatile WeakReference<Activity> activeTopRef = new WeakReference<Activity>(null);
     private static volatile boolean initialBadgeSyncTriggered;
+    private static volatile boolean updateCheckTriggeredThisSession;
+    private static int startedActivityCount;
     private static volatile boolean muteAppliedThisSession;
     private static volatile boolean onboardingScheduledThisSession;
     private static long activeResumeUptimeMs;
@@ -115,6 +123,10 @@ public final class DriggySettingsInjector implements Application.ActivityLifecyc
         if (onboardingScheduledThisSession || DriggyConfig.onboardingCompleted() || mainActivity == null) {
             return;
         }
+        if (DriggyChangelog.isRealApkUpgrade(mainActivity)) {
+            DriggyConfig.setOnboardingCompleted(true);
+            return;
+        }
         try {
             final View decor = mainActivity.getWindow() != null ? mainActivity.getWindow().getDecorView() : null;
             if (decor == null) return;
@@ -179,24 +191,44 @@ public final class DriggySettingsInjector implements Application.ActivityLifecyc
     }
 
     @Override
-    public void onActivityStarted(Activity activity) {}
+    public void onActivityStarted(Activity activity) {
+        startedActivityCount++;
+        if (startedActivityCount == 1 && activity != null) {
+            BadgeSyncClient.setAppInForeground(activity.getApplicationContext(), true);
+        }
+    }
 
     @Override
     public void onActivityResumed(final Activity activity) {
         if (activity == null) return;
         activeTopRef = new WeakReference<Activity>(activity);
+        BadgeSyncClient.setAppInForeground(activity.getApplicationContext(), true);
         boolean postUpdateResync = BadgeSyncClient.consumePostUpdateResyncNeeded();
-        if (!initialBadgeSyncTriggered || postUpdateResync) {
+        String className = activity.getClass().getName();
+        boolean isMainHost = isMainLaunchActivity(className);
+        if (!initialBadgeSyncTriggered || postUpdateResync || isMainHost) {
             initialBadgeSyncTriggered = true;
             BadgeSyncClient.syncIfDueAsync(activity.getApplicationContext(), postUpdateResync, null);
         }
         AppIconSwitcher.applyTaskAppearance(activity);
-        String className = activity.getClass().getName();
-        if (MAIN_ACTIVITY.equals(className)) {
+        if (isMainHost) {
             maybeMuteOnFirstLaunch(activity);
             StreakScheduler.onAppResumedCatchUp(activity);
             maybeScheduleOnboarding(activity);
+            if (DriggyChangelog.shouldShowAfterUpdate(activity)) {
+                FOCUS_HANDLER.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        Activity top = currentTopActivity();
+                        if (top == activity && !activity.isFinishing() && !activity.isDestroyed()) {
+                            DriggyChangelog.maybeShowAfterUpdate(activity);
+                        }
+                    }
+                }, 1200L);
+            }
+            maybeCheckAppUpdates(activity);
         }
+        DriggyUndoManager.attachToActivityIfActive(activity);
         if (!className.startsWith("dev.driggy.tiktok.")) {
             BadgeHook.refreshTrackedViews();
             if (activeResumeUptimeMs == 0L) {
@@ -271,7 +303,66 @@ public final class DriggySettingsInjector implements Application.ActivityLifecyc
     }
 
     @Override
-    public void onActivityStopped(Activity activity) {}
+    public void onActivityStopped(Activity activity) {
+        startedActivityCount = Math.max(0, startedActivityCount - 1);
+        if (startedActivityCount == 0 && activity != null) {
+            BadgeSyncClient.setAppInForeground(activity.getApplicationContext(), false);
+        }
+    }
+
+    private static void maybeCheckAppUpdates(final Activity mainActivity) {
+        if (mainActivity == null || updateCheckTriggeredThisSession || !DriggyConfig.onboardingCompleted()) {
+            return;
+        }
+        updateCheckTriggeredThisSession = true;
+        UpdateChecker.maybeCheckInBackgroundAsync(mainActivity.getApplicationContext(), new UpdateChecker.Callback() {
+            @Override
+            public void onResult(final UpdateChecker.Result res) {
+                if (res == null || !res.ok || !res.updateAvailable) return;
+                FOCUS_HANDLER.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        final Activity top = currentTopActivity();
+                        if (top == null || top.isFinishing() || top.isDestroyed()) return;
+                        if (top instanceof DriggyOnboardingActivity) return;
+                        if (!UpdateChecker.shouldNotifyAutoUpdate(
+                                res.latestTag,
+                                DriggyConfig.updateDismissedTag(),
+                                "")) {
+                            return;
+                        }
+                        UpdateChecker.markBannerShownInSession(res.latestTag);
+                        final String url = (res.releaseUrl != null && !res.releaseUrl.isEmpty())
+                                ? res.releaseUrl
+                                : UpdateChecker.repositoryHtmlUrl();
+                        DriggyUiTheme.showUpdateBanner(
+                                top,
+                                res.latestTag,
+                                url,
+                                new View.OnClickListener() {
+                                    @Override
+                                    public void onClick(View v) {
+                                        UpdateChecker.dismissUpdateForLater(res.latestTag);
+                                        if (url != null && !url.isEmpty()) {
+                                            try {
+                                                top.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+                                            } catch (Throwable ignored) {
+                                            }
+                                        }
+                                    }
+                                },
+                                new View.OnClickListener() {
+                                    @Override
+                                    public void onClick(View v) {
+                                        UpdateChecker.dismissUpdateForLater(res.latestTag);
+                                    }
+                                }
+                        );
+                    }
+                });
+            }
+        });
+    }
 
     @Override
     public void onActivitySaveInstanceState(Activity activity, Bundle outState) {}

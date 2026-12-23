@@ -11,6 +11,9 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.net.ConnectivityManager;
 import android.net.Network;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
 
 import java.io.ByteArrayOutputStream;
@@ -52,6 +55,13 @@ public final class BadgeSyncClient {
     private static final String KEY_ETAG = "badge_snapshot_etag";
     private static final String KEY_LAST_ATTEMPT_MS = "badge_snapshot_last_attempt_ms";
     private static final String KEY_LAST_SUCCESS_MS = "badge_snapshot_last_success_ms";
+    private static final String KEY_NEXT_DUE_MS = "badge_snapshot_next_due_ms";
+    private static final String KEY_FAILURE_COUNT = "badge_snapshot_fail_count";
+    private static final String KEY_LAST_ERROR = "badge_snapshot_last_error";
+
+    public static final long RETRY_ON_ERROR_MS = 5L * 60_000L;
+    public static final int ERROR_BANNER_THRESHOLD = 3;
+    private static final long NETWORK_RECOVERY_DEBOUNCE_MS = 10_000L;
 
     static final class HttpResult {
         final int code;
@@ -99,6 +109,24 @@ public final class BadgeSyncClient {
         void onResult(boolean ok, int httpCode, String action, String message);
     }
 
+    interface Transport {
+        HttpResult execute(
+                Context context,
+                String method,
+                String pathAndQuery,
+                byte[] payloadBytes,
+                String ifNoneMatch,
+                String bearerAuth,
+                int connectTimeoutMs,
+                int readTimeoutMs,
+                String badgeAccount
+        ) throws Exception;
+    }
+
+    interface Clock {
+        long nowMs();
+    }
+
     private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
     private static final ExecutorService ADMIN_EXECUTOR = Executors.newSingleThreadExecutor();
     private static final AtomicBoolean IN_FLIGHT = new AtomicBoolean(false);
@@ -106,6 +134,22 @@ public final class BadgeSyncClient {
     private static final Set<String> SELF_PREFS_IN_FLIGHT = Collections.synchronizedSet(new HashSet<String>());
     private static final Set<String> SELF_PREFS_FETCHED_UIDS = Collections.synchronizedSet(new HashSet<String>());
     private static volatile boolean postUpdateResyncNeeded;
+    private static volatile boolean appInForeground;
+    private static volatile boolean networkLostSinceLastCheck;
+    private static volatile boolean networkMonitorRegistered;
+    private static final AtomicBoolean RECOVERY_IN_PROGRESS = new AtomicBoolean(false);
+    private static volatile Transport customTransport;
+    private static volatile Clock customClock;
+    private static Handler retryHandler;
+    private static final Runnable FOREGROUND_RETRY_RUNNABLE = new Runnable() {
+        @Override
+        public void run() {
+            Context appCtx = AppContext.get();
+            if (appInForeground && appCtx != null) {
+                syncIfDueAsync(appCtx, false, null);
+            }
+        }
+    };
 
     private BadgeSyncClient() {}
 
@@ -353,23 +397,26 @@ public final class BadgeSyncClient {
             return;
         }
         final Context appCtx = context.getApplicationContext() != null ? context.getApplicationContext() : context;
+        ensureNetworkMonitor(appCtx);
         final List<String> endpoints = DriggyConfig.apiBaseUrls();
         if (endpoints.isEmpty()) {
             if (listener != null) {
-                listener.onCompleted(false, false, "Сервер значков временно недоступен — используются локальные значки");
+                listener.onCompleted(false, false, "Нет связи с серверами Driggy. Значки временно недоступны");
             }
             return;
         }
 
         SharedPreferences sp = DriggyConfig.prefs();
-        long now = System.currentTimeMillis();
-        long intervalMs = DriggyConfig.badgeSyncMinutes() * 60_000L;
-        if (!force && sp != null) {
-            long lastAttempt = sp.getLong(KEY_LAST_ATTEMPT_MS, 0L);
-            if (lastAttempt > 0L && (now - lastAttempt) < intervalMs) {
-                if (listener != null) listener.onCompleted(true, false, "Кэш актуален");
-                return;
+        long now = currentTimeMs();
+        long nextDueMs = readNextDueMs(sp);
+        if (!force && sp != null && !shouldAttemptSync(false, IN_FLIGHT.get(), now, nextDueMs)) {
+            if (listener != null) {
+                listener.onCompleted(consecutiveFailureCount() == 0, false,
+                        consecutiveFailureCount() >= ERROR_BANNER_THRESHOLD
+                                ? buildProfileErrorMessage(appCtx)
+                                : "Кэш актуален");
             }
+            return;
         }
 
         if (!IN_FLIGHT.compareAndSet(false, true)) {
@@ -377,6 +424,7 @@ public final class BadgeSyncClient {
             return;
         }
 
+        cancelScheduledForegroundRetry();
         EXECUTOR.execute(new Runnable() {
             @Override
             public void run() {
@@ -386,6 +434,10 @@ public final class BadgeSyncClient {
                 } finally {
                     IN_FLIGHT.set(false);
                 }
+                if (res != null && appInForeground) {
+                    scheduleForegroundRetry(Math.max(5_000L,
+                            nextDueTimestampMs() - currentTimeMs()));
+                }
                 if (listener != null && res != null) {
                     listener.onCompleted(res.ok, res.updated, res.message);
                 }
@@ -393,7 +445,185 @@ public final class BadgeSyncClient {
         });
     }
 
-    private static final class SyncOutcome {
+    static SyncOutcome runSyncBlockingForTest(Context context, boolean force) {
+        if (context == null) return new SyncOutcome(false, false, "Контекст недоступен");
+        if (DriggyConfig.apiBaseUrls().isEmpty()) {
+            return new SyncOutcome(false, false, "Нет связи с серверами Driggy. Значки временно недоступны");
+        }
+        SharedPreferences sp = DriggyConfig.prefs();
+        long now = currentTimeMs();
+        if (!force && sp != null && !shouldAttemptSync(false, IN_FLIGHT.get(), now, readNextDueMs(sp))) {
+            return new SyncOutcome(consecutiveFailureCount() == 0, false, "Ожидание повтора");
+        }
+        if (!IN_FLIGHT.compareAndSet(false, true)) {
+            return new SyncOutcome(false, false, "Синхронизация уже выполняется");
+        }
+        try {
+            return performSnapshotSyncBlocking(context, !force);
+        } finally {
+            IN_FLIGHT.set(false);
+        }
+    }
+
+    static long currentTimeMs() {
+        Clock c = customClock;
+        return c != null ? c.nowMs() : System.currentTimeMillis();
+    }
+
+    static void setTestHooks(Transport transport, Clock clock) {
+        customTransport = transport;
+        customClock = clock;
+    }
+
+    static boolean isSyncInFlightForTest() {
+        return IN_FLIGHT.get();
+    }
+
+    static void setAppInForeground(Context context, boolean foreground) {
+        appInForeground = foreground;
+        if (!foreground) {
+            cancelScheduledForegroundRetry();
+            return;
+        }
+        if (context != null) {
+            Context appCtx = context.getApplicationContext() != null ? context.getApplicationContext() : context;
+            ensureNetworkMonitor(appCtx);
+        }
+        long nextDue = nextDueTimestampMs();
+        if (nextDue > currentTimeMs()) {
+            scheduleForegroundRetry(nextDue - currentTimeMs());
+        }
+    }
+
+    static boolean isAppInForeground() {
+        return appInForeground;
+    }
+
+    static boolean shouldAttemptSync(boolean force, boolean inFlight, long nowMs, long nextDueMs) {
+        if (inFlight) return false;
+        if (force) return true;
+        if (nextDueMs <= 0L) return true;
+        return nowMs >= nextDueMs;
+    }
+
+    static long readNextDueMs(SharedPreferences sp) {
+        if (sp == null) return 0L;
+        long explicit = sp.getLong(KEY_NEXT_DUE_MS, 0L);
+        if (explicit > 0L) return explicit;
+        long lastAttempt = sp.getLong(KEY_LAST_ATTEMPT_MS, 0L);
+        if (lastAttempt <= 0L) return 0L;
+        int fails = sp.getInt(KEY_FAILURE_COUNT, 0);
+        return lastAttempt + (fails > 0 ? RETRY_ON_ERROR_MS : (DriggyConfig.badgeSyncMinutes() * 60_000L));
+    }
+
+    public static int consecutiveFailureCount() {
+        SharedPreferences sp = DriggyConfig.prefs();
+        return sp == null ? 0 : Math.max(0, sp.getInt(KEY_FAILURE_COUNT, 0));
+    }
+
+    public static long nextDueTimestampMs() {
+        return readNextDueMs(DriggyConfig.prefs());
+    }
+
+    public static boolean shouldShowErrorWarning(Context context) {
+        return !DriggyConfig.apiBaseUrls().isEmpty()
+                && consecutiveFailureCount() >= ERROR_BANNER_THRESHOLD;
+    }
+
+    public static boolean hasSavedSnapshot(Context context) {
+        String raw = readCachedSnapshot(context);
+        return raw != null && !raw.trim().isEmpty() && BadgeHook.isValidSnapshotJson(raw);
+    }
+
+    public static String buildProfileErrorMessage(Context context) {
+        if (hasSavedSnapshot(context)) {
+            return "Новые данные значков временно не загружаются. Сейчас отображаются значки из сохранённого снимка.";
+        }
+        return "Нет связи с серверами Driggy. Значки временно недоступны";
+    }
+
+    static void onNetworkAvailableEvent(Context context) {
+        if (context == null || !appInForeground) return;
+        int fails = consecutiveFailureCount();
+        boolean hadDisconnect = networkLostSinceLastCheck;
+        networkLostSinceLastCheck = false;
+        if (fails <= 0 && !hadDisconnect) {
+            return;
+        }
+        long now = currentTimeMs();
+        SharedPreferences sp = DriggyConfig.prefs();
+        long lastAttempt = sp != null ? sp.getLong(KEY_LAST_ATTEMPT_MS, 0L) : 0L;
+        if ((now - lastAttempt) < NETWORK_RECOVERY_DEBOUNCE_MS) {
+            return;
+        }
+        if (IN_FLIGHT.get() || !RECOVERY_IN_PROGRESS.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            if (hadDisconnect && sp != null) {
+                // Сеть восстановилась после потери: разрешаем немедленную единичную проверку.
+                sp.edit().putLong(KEY_NEXT_DUE_MS, now).apply();
+            }
+            syncIfDueAsync(context, hadDisconnect, null);
+        } finally {
+            RECOVERY_IN_PROGRESS.set(false);
+        }
+    }
+
+    static void onNetworkLostEvent() {
+        networkLostSinceLastCheck = true;
+    }
+
+    private static void ensureNetworkMonitor(final Context appCtx) {
+        if (networkMonitorRegistered || appCtx == null || Build.VERSION.SDK_INT < 24 || customTransport != null) {
+            return;
+        }
+        try {
+            ConnectivityManager cm = (ConnectivityManager) appCtx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return;
+            networkMonitorRegistered = true;
+            cm.registerDefaultNetworkCallback(new ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(Network network) {
+                    onNetworkAvailableEvent(appCtx);
+                }
+
+                @Override
+                public void onLost(Network network) {
+                    onNetworkLostEvent();
+                }
+            });
+        } catch (Throwable ignored) {
+            networkMonitorRegistered = false;
+        }
+    }
+
+    private static synchronized Handler mainRetryHandler() {
+        if (retryHandler == null) {
+            retryHandler = new Handler(Looper.getMainLooper());
+        }
+        return retryHandler;
+    }
+
+    private static void scheduleForegroundRetry(long delayMs) {
+        try {
+            Handler h = mainRetryHandler();
+            h.removeCallbacks(FOREGROUND_RETRY_RUNNABLE);
+            h.postDelayed(FOREGROUND_RETRY_RUNNABLE, Math.max(5_000L, delayMs));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void cancelScheduledForegroundRetry() {
+        try {
+            if (retryHandler != null) {
+                retryHandler.removeCallbacks(FOREGROUND_RETRY_RUNNABLE);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static final class SyncOutcome {
         final boolean ok;
         final boolean updated;
         final String message;
@@ -405,10 +635,46 @@ public final class BadgeSyncClient {
         }
     }
 
+    private static void recordSyncSuccess(SharedPreferences prefs, long attemptAt, String newEtag) {
+        if (prefs == null) return;
+        long nextDue = attemptAt + (DriggyConfig.badgeSyncMinutes() * 60_000L);
+        SharedPreferences.Editor ed = prefs.edit()
+                .putLong(KEY_LAST_ATTEMPT_MS, attemptAt)
+                .putLong(KEY_LAST_SUCCESS_MS, attemptAt)
+                .putLong(KEY_NEXT_DUE_MS, nextDue)
+                .putInt(KEY_FAILURE_COUNT, 0)
+                .remove(KEY_LAST_ERROR);
+        if (newEtag != null) {
+            String cleanTag = newEtag.trim();
+            if (cleanTag.isEmpty()) ed.remove(KEY_ETAG);
+            else ed.putString(KEY_ETAG, cleanTag);
+        }
+        ed.apply();
+        networkLostSinceLastCheck = false;
+    }
+
+    private static int recordSyncFailure(SharedPreferences prefs, long attemptAt, String errMsg) {
+        if (prefs == null) return 1;
+        int nextCount = Math.max(0, prefs.getInt(KEY_FAILURE_COUNT, 0)) + 1;
+        long nextDue = attemptAt + RETRY_ON_ERROR_MS;
+        prefs.edit()
+                .putLong(KEY_LAST_ATTEMPT_MS, attemptAt)
+                .putLong(KEY_NEXT_DUE_MS, nextDue)
+                .putInt(KEY_FAILURE_COUNT, nextCount)
+                .putString(KEY_LAST_ERROR, errMsg != null ? errMsg : "")
+                .apply();
+        return nextCount;
+    }
+
     private static SyncOutcome performSnapshotSyncBlocking(Context appCtx, boolean useEtag) {
         boolean ok = false;
         boolean updated = false;
         String msg = "Не удалось обновить — используются локальные значки";
+        SharedPreferences prefs = DriggyConfig.prefs();
+        long attemptAt = currentTimeMs();
+        if (prefs != null) {
+            prefs.edit().putLong(KEY_LAST_ATTEMPT_MS, attemptAt).apply();
+        }
         try {
             if (DriggyConfig.consentBadgeSelfSync() && DriggyConfig.badgePrefsDirty()) {
                 String dirtyUid = DriggyConfig.badgePrefsOwnerUid();
@@ -416,13 +682,8 @@ public final class BadgeSyncClient {
                     useEtag = false;
                 }
             }
-            SharedPreferences prefs = DriggyConfig.prefs();
-            long attemptAt = System.currentTimeMillis();
-            if (prefs != null) {
-                prefs.edit().putLong(KEY_LAST_ATTEMPT_MS, attemptAt).apply();
-            }
 
-            String etag = (useEtag && prefs != null && readCachedSnapshot(appCtx) != null)
+            String etag = (useEtag && prefs != null && hasSavedSnapshot(appCtx))
                     ? prefs.getString(KEY_ETAG, "")
                     : null;
             HttpResult res = executeGetWithFailover(
@@ -437,40 +698,48 @@ public final class BadgeSyncClient {
             if (code == HttpURLConnection.HTTP_NOT_MODIFIED) {
                 ok = true;
                 msg = "Список значков актуален";
-                if (prefs != null) {
-                    prefs.edit().putLong(KEY_LAST_SUCCESS_MS, attemptAt).apply();
+                recordSyncSuccess(prefs, attemptAt, null);
+                try {
+                    BadgeHook.applyServerPrefsFromCurrentState();
+                    BadgeHook.refreshTrackedViews();
+                } catch (Throwable ignored) {
                 }
-                BadgeHook.applyServerPrefsFromCurrentState();
-                BadgeHook.refreshTrackedViews();
             } else if (res.is2xx()) {
                 String body = res.body;
                 String newEtag = res.etag;
                 if (body != null && body.trim().startsWith("{") && BadgeHook.isValidSnapshotJson(body)) {
                     writeCachedSnapshot(appCtx, body);
-                    if (prefs != null) {
-                        SharedPreferences.Editor ed = prefs.edit().putLong(KEY_LAST_SUCCESS_MS, attemptAt);
-                        if (newEtag != null && !newEtag.trim().isEmpty()) {
-                            ed.putString(KEY_ETAG, newEtag.trim());
-                        } else {
-                            ed.remove(KEY_ETAG);
-                        }
-                        ed.apply();
+                    recordSyncSuccess(prefs, attemptAt, newEtag != null ? newEtag : "");
+                    try {
+                        BadgeHook.reload(appCtx);
+                    } catch (Throwable ignored) {
                     }
-                    BadgeHook.reload(appCtx);
                     ok = true;
                     updated = true;
                     msg = "Значки обновлены";
                 } else {
-                    msg = "Некорректный ответ сервера — сохранены прежние значки";
+                    recordSyncFailure(prefs, attemptAt, "Некорректный ответ сервера");
+                    msg = hasSavedSnapshot(appCtx)
+                            ? "Новые данные значков временно не загружаются. Используется сохранённый снимок."
+                            : "Нет связи с серверами Driggy. Значки временно недоступны";
                 }
             } else if (code == HttpURLConnection.HTTP_FORBIDDEN) {
-                msg = "Сервер значков временно недоступен (403 — ограничение сети или VPN); используются локальные значки";
+                recordSyncFailure(prefs, attemptAt, "HTTP 403");
+                msg = hasSavedSnapshot(appCtx)
+                        ? "Сервер значков временно недоступен (403) — используются значки из сохранённого снимка"
+                        : "Нет связи с серверами Driggy. Значки временно недоступны";
             } else {
-                msg = "Сервер значков ответил кодом " + code + " — используются локальные значки";
+                recordSyncFailure(prefs, attemptAt, "HTTP " + code);
+                msg = hasSavedSnapshot(appCtx)
+                        ? "Сервер значков ответил кодом " + code + " — используются сохранённые значки"
+                        : "Нет связи с серверами Driggy. Значки временно недоступны";
             }
         } catch (Throwable t) {
             Log.w(TAG, "Не удалось синхронизировать кэш значков", t);
-            msg = "Сервер временно недоступен — используются локальные значки";
+            recordSyncFailure(prefs, attemptAt, t.getMessage());
+            msg = hasSavedSnapshot(appCtx)
+                    ? "Нет связи с сервером — показаны значки из сохранённого снимка"
+                    : "Нет связи с серверами Driggy. Значки временно недоступны";
         }
         return new SyncOutcome(ok, updated, msg);
     }
@@ -749,12 +1018,17 @@ public final class BadgeSyncClient {
     }
 
     static void resetSyncState() {
+        cancelScheduledForegroundRetry();
+        networkLostSinceLastCheck = false;
         SharedPreferences sp = DriggyConfig.prefs();
         if (sp != null) {
             sp.edit()
                     .remove(KEY_ETAG)
                     .remove(KEY_LAST_ATTEMPT_MS)
                     .remove(KEY_LAST_SUCCESS_MS)
+                    .remove(KEY_NEXT_DUE_MS)
+                    .remove(KEY_FAILURE_COUNT)
+                    .remove(KEY_LAST_ERROR)
                     .apply();
         }
     }
@@ -829,6 +1103,11 @@ public final class BadgeSyncClient {
             int readTimeoutMs,
             String badgeAccount
     ) throws Exception {
+        Transport t = customTransport;
+        if (t != null) {
+            return t.execute(context, method, pathAndQuery, payloadBytes, ifNoneMatch, bearerAuth,
+                    connectTimeoutMs, readTimeoutMs, badgeAccount);
+        }
         List<String> candidates = DriggyConfig.apiBaseUrls();
         if (candidates.isEmpty()) {
             throw new IllegalStateException("Список адресов API пуст");
